@@ -171,6 +171,14 @@ pub struct Config {
     /// vinoSearch's [default: false].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system_colors: Option<bool>,
+    /// Ask GitHub once a day for a newer release, and notify of it
+    /// [default: false].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update_reminders: Option<bool>,
+    /// With `update_reminders`, install it too while nothing is being indexed
+    /// [default: false].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_update: Option<bool>,
     pub formats: Formats,
     pub encryption: Encryption,
 }
@@ -298,6 +306,8 @@ impl Default for Config {
             rank_opened: None,
             system_title_bar: None,
             system_colors: None,
+            update_reminders: None,
+            auto_update: None,
             formats: Formats::default(),
             encryption: Encryption::default(),
         }
@@ -470,6 +480,14 @@ impl Config {
             Some(on) => doc["system_colors"] = toml_edit::value(on),
             None => drop(doc.remove("system_colors")),
         }
+        match self.update_reminders {
+            Some(on) => doc["update_reminders"] = toml_edit::value(on),
+            None => drop(doc.remove("update_reminders")),
+        }
+        match self.auto_update {
+            Some(on) => doc["auto_update"] = toml_edit::value(on),
+            None => drop(doc.remove("auto_update")),
+        }
         match self.player.as_deref().map(str::trim) {
             Some(p) if !p.is_empty() => doc["player"] = toml_edit::value(p),
             _ => drop(doc.remove("player")),
@@ -604,6 +622,15 @@ impl Config {
 
     pub fn system_colors(&self) -> bool {
         self.system_colors.unwrap_or(false)
+    }
+
+    pub fn update_reminders(&self) -> bool {
+        self.update_reminders.unwrap_or(false)
+    }
+
+    /// Never without the reminders, which is what looks for a release.
+    pub fn auto_update(&self) -> bool {
+        self.update_reminders() && self.auto_update.unwrap_or(false)
     }
 }
 
@@ -791,6 +818,11 @@ mod tests {
         assert!(!c.system_colors());
         let c: Config = toml::from_str("system_colors = true\n").unwrap();
         assert!(c.system_colors());
+        assert!(!c.update_reminders() && !c.auto_update());
+        let c: Config = toml::from_str("auto_update = true\n").unwrap();
+        assert!(!c.auto_update());
+        let c: Config = toml::from_str("update_reminders = true\nauto_update = true\n").unwrap();
+        assert!(c.update_reminders() && c.auto_update());
         let c: Config = toml::from_str("index_busy_percent = 25\n").unwrap();
         assert_eq!(index_share(c.index_busy_percent.unwrap()).unwrap(), 0.25);
         assert!(index_share(0).is_err());

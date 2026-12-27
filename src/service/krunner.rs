@@ -1384,6 +1384,7 @@ pub fn serve(opts: Options) -> Result<()> {
     let (quit, quitting) = oneshot::channel();
     let quit: crate::service::tray::Quit = Arc::new(Mutex::new(Some(quit)));
     crate::service::tray::spawn(opts.status.clone(), tx.clone(), quit.clone());
+    crate::service::update_reminder::spawn(opts.config.clone(), opts.status.clone());
     let control = Control {
         jobs: Mutex::new(tx.clone()),
         status: opts.status.clone(),

@@ -87,6 +87,20 @@ impl SettingsWindow {
                     self.config.system_colors = colors.then_some(true);
                     self.save_config();
                 }
+                let mut reminders = self.config.update_reminders();
+                let mut install = self.config.auto_update == Some(true);
+                if self.config_broken.is_none()
+                    && vino_ui::about::updates_group(
+                        ui,
+                        &self.updater,
+                        &mut reminders,
+                        &mut install,
+                    )
+                {
+                    self.config.update_reminders = reminders.then_some(true);
+                    self.config.auto_update = install.then_some(true);
+                    self.save_config();
+                }
             }
             Column::Right => {
                 widgets::group_label(ui, "Service");

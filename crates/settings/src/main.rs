@@ -5,6 +5,7 @@ mod control;
 mod doctor;
 mod integration;
 mod portal;
+mod updates;
 mod window;
 
 use std::process::ExitCode;
@@ -15,6 +16,8 @@ vinosearch-settings: vinoSearch settings and search window
 Usage: vinosearch-settings [--page index|folders|file-types|search|security|model|hardware|integration|about]
        vinosearch-settings --search [QUERY]
        vinosearch-settings --version
+       vinosearch-settings --remind [--install]
+                              what the search service runs for update reminders
 ";
 
 fn main() -> ExitCode {
@@ -25,6 +28,8 @@ fn main() -> ExitCode {
         ["--search", ref query @ ..] => {
             window::search::run(&vinosearch_shared::dbus::names().app_id, &query.join(" "))
         }
+        ["--remind"] => updates::remind(false),
+        ["--remind", "--install"] => updates::remind(true),
         ["-V" | "--version"] => {
             println!(
                 "vinosearch-settings {}",
