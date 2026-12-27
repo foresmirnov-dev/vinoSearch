@@ -173,7 +173,7 @@ impl ksni::Tray for Tray {
         }
     }
 
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(&mut self, _x: i32, _y: i32, _token: Option<String>) {
         crate::service::krunner::launch_settings(&[]);
     }
 
@@ -194,7 +194,7 @@ impl ksni::Tray for Tray {
             StandardItem {
                 label: label.into(),
                 icon_name: icon.into(),
-                activate: Box::new(|tray: &mut Self| {
+                activate: Box::new(|tray: &mut Self, _| {
                     let pause = !tray.view.paused;
                     tray.status.paused.store(pause, Ordering::Relaxed);
                     if !pause {
@@ -209,7 +209,7 @@ impl ksni::Tray for Tray {
             StandardItem {
                 label: "Settings…".into(),
                 icon_name: menu_icon::SETTINGS.into(),
-                activate: Box::new(|_: &mut Self| crate::service::krunner::launch_settings(&[])),
+                activate: Box::new(|_: &mut Self, _| crate::service::krunner::launch_settings(&[])),
                 ..Default::default()
             }
             .into(),
@@ -217,7 +217,7 @@ impl ksni::Tray for Tray {
             StandardItem {
                 label: "Quit".into(),
                 icon_name: menu_icon::QUIT.into(),
-                activate: Box::new(|tray: &mut Self| {
+                activate: Box::new(|tray: &mut Self, _| {
                     if let Some(quit) = tray.quit.lock().unwrap().take() {
                         let _ = quit.send(());
                     }
@@ -230,7 +230,7 @@ impl ksni::Tray for Tray {
 
     // No tray host (GNOME without the AppIndicator extension, a panel not up
     // yet) is no reason to stop: search works without the icon.
-    fn watcher_offline(&self, _reason: ksni::OfflineReason) -> bool {
+    fn tray_unavailable(&self, _reason: ksni::Error) -> bool {
         true
     }
 }
