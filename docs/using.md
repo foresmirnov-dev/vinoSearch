@@ -20,6 +20,27 @@ Queries require at least 3 characters. Pressing `Enter` opens the matched file a
 
 See [Opening at the match](dbus.md#opening-at-the-match) for the full list of supported editors, viewers, and players.
 
+## Filters
+
+Say what kind of file you want in the query and vinoSearch filters by it. The words left over are what it searches for, so "pdfs about the lease over 5 mb" looks for "the lease" in PDFs over 5 MB. With nothing left over, as in "pdfs over 5 mb", it lists the matching files, newest first.
+
+| Filter | Wording |
+|---|---|
+| Type | `pdfs`, `photos` (or `pictures`, `images`), `videos`, `audio files`, `spreadsheets`, `presentations`, `documents`, first in the query |
+| Size | `over 5 mb`, `under 100 kb`, `larger than 1 gb`, `smaller than 2 mb` |
+| Modified date | `from today`, `from yesterday`, `from last week`, `from this month`, `from the last 3 days`, `since yesterday`, `older than 2 years` |
+| Length | `longer than 10 minutes`, `shorter than 1 hour`; `over 10 minutes` after `videos` or `audio files` |
+
+- Filters go at the end of the query or right after the type. Join two with `and` if you like: "videos over 1 gb and from last month".
+- `files` means any type: "files over 100 mb".
+- `last week` is the last 7 days, `last month` the last 30 and `last year` the last 365. `this week` starts on Monday.
+- A MB is 1,000,000 bytes.
+- Dates are when the file was last modified, not when a photo was taken.
+- Only indexed files are found, so "videos over 1 gb" needs audio and video turned on in **File types**.
+- Only English wording is understood, and exclusions such as "images not screenshots" aren't.
+
+These are searched as typed, with no filters: questions ("how to upload files over 5 mb"), anything in quotes, and `code:` queries. The CLI prints the filters it used.
+
 ## All results
 
 Select **Show all results** on a KRunner match, or click the vinoSearch icon next to GNOME Shell results, to open the search window (`vinosearch-settings`). It shows matching files with image thumbnails, snippets, line or page numbers, and filters for category, folder, date, and file type.
@@ -51,6 +72,7 @@ Pass `--launcher "rofi -dmenu -i"` (or set `VINOSEARCH_LAUNCHER`) to use a custo
 ```bash
 vinosearch search "how do I rotate the signing key"
 vinosearch search "code: retry a failed download"   # search source code only
+vinosearch search "pdfs from last week over 5 mb"    # filter by type, date and size
 vinosearch similar ~/Pictures/IMG_2041.jpg           # find visually similar indexed photos
 vinosearch read-text screenshot.png                  # print extracted OCR text
 vinosearch estimate ~/Development                    # estimate indexing duration and size

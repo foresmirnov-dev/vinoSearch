@@ -160,7 +160,7 @@ async fn search(
 
 async fn chunks(jobs: &Mutex<mpsc::Sender<Job>>, query: String, k: usize) -> Vec<Hit> {
     // KRunner counts `code:` towards its three letters.
-    if index::scope(&query).0.chars().count() < MIN_QUERY_CHARS {
+    if !index::Query::parse(&query).has_chars(MIN_QUERY_CHARS) {
         return Vec::new();
     }
     let (tx, rx) = oneshot::channel();
@@ -205,6 +205,7 @@ fn describe(h: &Hit) -> (String, String) {
         o => format!("  ({})", o.join(", ")),
     };
     let description = match h.kind {
+        _ if h.line == Hit::WHOLE_FILE => format!("{dir}{copies}"),
         Kind::Text | Kind::Code => {
             format!("{dir}:{}{copies}  {}", h.line, crate::snippet(&h.text))
         }
@@ -571,7 +572,7 @@ impl Gnome {
     async fn results(&self, terms: Vec<String>, sender: String) -> Vec<String> {
         let query = terms.join(" ");
         let given_up = self.typing.ask(&sender, &query);
-        if index::scope(&query).0.trim().chars().count() < MIN_QUERY_CHARS {
+        if !index::Query::parse(&query).has_chars(MIN_QUERY_CHARS) {
             return Vec::new();
         }
         let floors = Floors::load(&self.config);
@@ -1313,8 +1314,11 @@ fn opened_first(db: &Db, config: &Path, hits: &mut [Hit]) {
     }
 }
 
+/// A list for a query of filters alone stays newest first (pinned by
+/// `tests::a_list_stays_newest_first_whatever_was_opened`).
 fn boost(hits: &mut [Hit], bonuses: &HashMap<String, f32>) {
-    if bonuses.is_empty() {
+    let listed = hits.iter().any(|h| h.line == Hit::WHOLE_FILE);
+    if bonuses.is_empty() || listed {
         return;
     }
     for h in hits.iter_mut() {
@@ -1509,6 +1513,19 @@ fn runner_owned() -> Result<Option<bool>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_stays_newest_first_whatever_was_opened() {
+        let listed = |score, path| Hit {
+            line: Hit::WHOLE_FILE,
+            ..hit(Kind::Text, score, path)
+        };
+        let mut hits = vec![listed(0.9999, "/new.md"), listed(0.9998, "/old.md")];
+        let opened = HashMap::from([("/old.md".to_owned(), index::opened::MAX_BOOST)]);
+        boost(&mut hits, &opened);
+        assert_eq!(hits[0].path, "/new.md");
+        assert_eq!(describe(&hits[0]).1, "/", "no line to name");
+    }
 
     #[test]
     fn a_new_query_gives_up_on_the_same_senders_last_one() {

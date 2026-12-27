@@ -1703,3 +1703,34 @@ fn a_pictures_vector_is_not_taken_for_its_text() {
     let old = OldVectors::of(&conn, "/a.png").unwrap();
     assert_eq!(old.0.keys().collect::<Vec<_>>(), ["words"]);
 }
+
+#[test]
+fn a_filtered_query_finds_only_the_indexed_files_it_describes() {
+    let t = Tree::new("filters");
+    let old = t.write("old.md", "the lease for the flat\n");
+    let new = t.write("new.md", "the lease for the flat, signed again\n");
+    let two_years_ago = SystemTime::now() - Duration::from_secs(2 * 365 * 24 * 3600);
+    fs::File::options()
+        .write(true)
+        .open(&old)
+        .unwrap()
+        .set_modified(two_years_ago)
+        .unwrap();
+    let mut conn = t.db();
+    let mut emb = FakeEmbed::default();
+    run(&mut conn, &mut emb, &t.root());
+    let vectors = Vectors::load(&conn).unwrap();
+    let mut found = |query: &str| -> Vec<String> {
+        crate::service::worker::matches(&conn, &mut emb, &vectors, query, 10)
+            .unwrap()
+            .into_iter()
+            .map(|h| h.path)
+            .collect()
+    };
+    let (old, new) = (old.to_str().unwrap(), new.to_str().unwrap());
+    assert_eq!(found("the lease").len(), 2);
+    assert_eq!(found("lease from last week"), [new]);
+    assert_eq!(found("lease older than a year"), [old]);
+    assert_eq!(found("documents under 1 mb"), [new, old]);
+    assert!(found("pdfs about the lease").is_empty());
+}

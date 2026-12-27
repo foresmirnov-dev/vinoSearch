@@ -9,27 +9,39 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 pub fn search(query: &str, n: usize, openvino_dir: Option<PathBuf>, s: &Settings) -> Result<bool> {
-    let mut emb = embedder(openvino_dir, &s.device)?;
     let conn = index::open(&index::default_db()?)?;
     index::purge(&conn, &s.excludes)?;
     index::purge_types(&conn, &s.types)?;
     index::purge_other_models(&conn)?;
+    let query = index::Query::parse(query);
+    if !query.taken.is_empty() {
+        eprintln!("filters: {}", query.taken.join(", "));
+    }
+    if query.lists_files() {
+        for hit in index::list(&conn, &query.filter, n)? {
+            println!("{}", hit.path);
+            print_copies(&hit);
+        }
+        return Ok(true);
+    }
+    let mut emb = embedder(openvino_dir, &s.device)?;
     let t0 = Instant::now();
-    let (text, kinds) = index::scope(query);
-    let q = emb.query_for(text, kinds)?;
+    let q = emb.query_for(&query.text, query.kinds)?;
     let t1 = Instant::now();
     let vectors = index::Vectors::load(&conn)?;
-    let words = index::Words::find(&conn, text);
+    let words = index::Words::find(&conn, &query.text);
+    let among = index::Among::find(&conn, &query.filter)?;
     for (typed, instead) in words.iter().flat_map(|w| &w.corrected) {
         eprintln!("no file has \"{typed}\": matching words also as {instead}");
     }
     let mut hits = Vec::new();
-    for kind in kinds {
-        hits.extend(index::search(
+    for kind in query.kinds {
+        hits.extend(index::search_among(
             &conn,
             &vectors,
             &q,
             words.as_ref(),
+            among.as_ref(),
             *kind,
             n,
         )?);

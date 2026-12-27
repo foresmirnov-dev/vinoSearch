@@ -3,7 +3,7 @@
 
 use super::vectors::{dot, quantize};
 use super::words::WORDS_BOOST;
-use super::{Kind, Vectors, Words, from_blob, text_file};
+use super::{Among, Kind, Vectors, Words, from_blob, text_file};
 use crate::ml::embed::DIM;
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -235,6 +235,11 @@ pub struct Hit {
     pub similar: Vec<String>,
 }
 
+impl Hit {
+    /// `line` of a file listed for its filters, not for anywhere in it.
+    pub const WHOLE_FILE: i64 = -1;
+}
+
 /// What `query` searches: code alone, for a query starting `code:` (#110),
 /// or everything but code, text first; with the query to embed and look up,
 /// less its `code:`.
@@ -267,6 +272,21 @@ pub fn search(
     kind: Kind,
     k: usize,
 ) -> Result<Vec<Hit>> {
+    search_among(conn, vectors, query, words, None, kind, k)
+}
+
+/// `search` over the chunks `among` leaves, taken before the best `k` are
+/// (pinned by `index::among::tests::a_match_ranked_below_the_cut_is_found_when_filtered_for`).
+pub fn search_among(
+    conn: &Connection,
+    vectors: &Vectors,
+    query: &[f32],
+    words: Option<&Words>,
+    among: Option<&Among>,
+    kind: Kind,
+    k: usize,
+) -> Result<Vec<Hit>> {
+    let left = |id: i64| among.is_none_or(|a| a.has(id));
     let query: &[f32; DIM] = query.try_into().context("query is not DIM long")?;
     let (q, qs) = quantize(query);
     let score =
@@ -279,7 +299,7 @@ pub fn search(
         .zip(&vectors.scales)
         .zip(&vectors.ids)
         .zip(&vectors.kinds)
-        .filter(|(_, k)| **k == kind)
+        .filter(|((_, id), k)| **k == kind && left(**id))
         .map(|(((v, s), id), _)| (dot(v, &q) as f32 * s * qs, *id))
         .collect();
     let by_score = |a: &(f32, i64), b: &(f32, i64)| b.0.total_cmp(&a.0);
@@ -293,7 +313,7 @@ pub fn search(
             .ids
             .iter()
             .filter_map(|id| Some((id, *vectors.pos.get(id)?)))
-            .filter(|(_, p)| vectors.kinds[*p] == kind)
+            .filter(|(id, p)| vectors.kinds[*p] == kind && left(**id))
             .take(k);
         for (rank, (id, p)) in of_kind.enumerate() {
             let s = if words.exact {
@@ -339,6 +359,10 @@ pub fn search(
                 .query_map(params![h, file], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?,
             None => Vec::new(),
+        };
+        let (path, copies) = match among {
+            Some(a) => a.narrow(path, copies),
+            None => (path, copies),
         };
         hits.push(Hit {
             kind,

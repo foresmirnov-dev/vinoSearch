@@ -68,6 +68,14 @@ Queries combine vector similarity and FTS5 lookups:
 - Very common terms are skipped by FTS5, and query tokens are quoted so `AND`, `NEAR`, `*`, and `:` act as literal text.
 - Files opened from KRunner or GNOME Shell results rank higher among near ties ([#273](https://github.com/karanshukla/vinoSearch/issues/273)). Each open adds 1 to a weight that halves every 30 days; the bonus is `0.02 × log2(1 + weight)`, at most 0.05, added after the `min_score` cut so it never brings in a result that wouldn't show. Turn off with `rank_opened = false`, which forgets the record.
 
+## Filters
+
+[Filters typed in a query](using.md#filters) are read by fixed English rules (`index::filter`), with no model involved. Only the words left over are embedded and looked up.
+
+- Filters pick the files before the best chunks are taken, so a match that would have ranked too low without them is still found.
+- Size and modified date come from the index, and length from what `ffprobe` reported when the file was indexed.
+- A query of filters alone is answered from SQLite without loading the model. Its results stay newest first, whatever was opened before.
+
 ## OCR
 
 Images and scanned PDFs are read with PaddleOCR's PP-OCRv6 small detector and recognizer ([arankays/pp-ocrv6-small-onnx](https://huggingface.co/arankays/pp-ocrv6-small-onnx)), compiled with static tensor shapes for the NPU.
