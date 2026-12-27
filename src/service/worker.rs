@@ -624,7 +624,7 @@ fn register_root(
 }
 
 /// Best `k` chunks of each kind for `query`, text first, or of code alone for
-/// one starting `code:`; what a Match job answers and `vinosearch eval` ranks.
+/// one starting `code:`, of the files its filters leave; what a Match job answers and `vinosearch eval` ranks.
 pub(crate) fn matches<E: Embed>(
     conn: &rusqlite::Connection,
     emb: &mut E,
@@ -632,14 +632,37 @@ pub(crate) fn matches<E: Embed>(
     query: &str,
     k: usize,
 ) -> Result<Vec<Hit>> {
-    let (text, kinds) = index::scope(query);
-    let q = emb.query_for(text, kinds)?;
-    let words = index::Words::find(conn, text);
+    let query = index::Query::parse(query);
+    if query.lists_files() {
+        return index::list(conn, &query.filter, k);
+    }
+    let among = index::Among::find(conn, &query.filter)?;
+    let q = emb.query_for(&query.text, query.kinds)?;
+    let words = index::Words::find(conn, &query.text);
     let mut hits = Vec::new();
-    for kind in kinds {
-        hits.extend(index::search(conn, vectors, &q, words.as_ref(), *kind, k)?);
+    for kind in query.kinds {
+        hits.extend(index::search_among(
+            conn,
+            vectors,
+            &q,
+            words.as_ref(),
+            among.as_ref(),
+            *kind,
+            k,
+        )?);
     }
     Ok(hits)
+}
+
+/// The answer to a query of filters alone, which needs no model.
+fn listed(conn: &rusqlite::Connection, query: &str, k: usize) -> Option<Vec<Hit>> {
+    let parsed = index::Query::parse(query);
+    parsed.lists_files().then(|| {
+        index::list(conn, &parsed.filter, k).unwrap_or_else(|e| {
+            eprintln!("listing {query:?}: {e:#}");
+            Vec::new()
+        })
+    })
 }
 
 /// Checks for a canceled reply again: loading the model takes seconds, and
@@ -1076,6 +1099,10 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
         match job {
             Job::Match { reply, .. } if reply.is_canceled() => {}
             Job::Match { query, k, reply } => {
+                if let Some(hits) = listed(&self.conn, &query, k) {
+                    let _ = reply.send(hits);
+                    return;
+                }
                 if self.loaded.is_none() {
                     if let Err(e) = self.load() {
                         eprintln!("loading model: {e:#}");
@@ -1779,6 +1806,23 @@ mod tests {
         w.idle = None;
         w.take_job(Job::Warm);
         assert_eq!(w.hold(), None, "kept loaded when the setting says so");
+    }
+
+    #[test]
+    fn a_query_of_filters_alone_loads_no_model() {
+        let h = Harness::new("filters-only");
+        let (tx, rx) = mpsc::channel();
+        let (reply, mut answer) = oneshot::channel();
+        tx.send(Job::Match {
+            query: "files over 5 mb".into(),
+            k: 1,
+            reply,
+        })
+        .unwrap();
+        drop(tx);
+        let never = |_: &str| -> Result<FakeEmbed> { panic!("a model was loaded") };
+        run_with(rx, h.options(), never).unwrap();
+        assert!(answer.try_recv().unwrap().is_some());
     }
 
     #[test]

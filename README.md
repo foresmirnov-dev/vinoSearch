@@ -11,6 +11,7 @@ Ask how to rotate a signing key and vinoSearch finds `signing-keys.md`. Search f
 ## What it does
 
 - Searches Markdown and plain text out of the box. Turn on photos, documents, audio, video, source code and [vinoWhisper](https://github.com/karanshukla/vinoWhisper) sessions if you want them.
+- Understands filters typed in plain words: "pdfs about the lease over 5 mb", "videos longer than 10 minutes".
 - Works from KRunner, GNOME Shell, the terminal, or launchers like fuzzel and rofi.
 - Opens the file at the match: the line, the PDF page or the timestamp.
 - Notices changed files as you save them.
@@ -48,11 +49,12 @@ No `sudo` needed. For the terminal command and desktop search without the window
 ```bash
 vinosearch search "how do I rotate the signing key"
 vinosearch search "code: retry a failed download"    # source code only
+vinosearch search "pdfs from last week over 5 mb"     # by type, date and size
 vinosearch similar ~/Pictures/IMG_2041.jpg
 vinosearch estimate ~/Documents                      # how long would indexing take?
 ```
 
-Searches need at least 3 characters. Pick folders, file types and your editor in the settings window:
+Searches need at least 3 characters. See [Filters](docs/using.md#filters) for the wording it understands. Pick folders, file types and your editor in the settings window:
 
 <p align="center"><img src="docs/media/settings.svg" width="720" alt="vinoSearch settings window on the Index page"></p>
 

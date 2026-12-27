@@ -14,6 +14,7 @@ Search your local files by content from KRunner or GNOME Shell. Models run local
 vinoSearch searches files by what is inside them rather than just filenames. You can find `signing-keys.md` by asking how to rotate a signing key, or find `IMG_2041.jpg` by searching for "dog watching the sunset".
 
 - Indexes Markdown and plain text by default, with optional support for photos, documents, audio/video, vinoWhisper sessions, and source code (prefix queries with `code:` to search code separately).
+- Filters by type, size, date and length typed in the query, such as "pdfs from last week over 5 mb" ([Filters](using.md#filters)).
 - Runs locally on Intel NPUs with GPU and CPU fallback.
 - Integrates with KRunner, GNOME Shell search, the CLI, and dmenu-style Wayland launchers via `vinosearch menu`.
 - Watches indexed folders with `inotify` for live updates, backed by an hourly scan.

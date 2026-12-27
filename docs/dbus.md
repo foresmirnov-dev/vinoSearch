@@ -20,7 +20,7 @@ Bus names and `Status` keys are defined as constants in `vinosearch_shared::dbus
 | Method | Description |
 |---|---|
 | `Actions() → a(sss)` | Returns match actions: `open-folder` and `show-all`. |
-| `Match(s query)` | Searches the index (`code:` queries search source code only). Each match includes `subtext`, `urls`, `category`, `actions` (including `open-summary` / `open-transcript` on vinoWhisper sessions), and `line` (`u`) or `page` (`u`) for `vinosearch menu`. |
+| `Match(s query)` | Searches the index (`code:` queries search source code only, and [filters](using.md#filters) apply here and in every search below). Each match includes `subtext`, `urls`, `category`, `actions` (including `open-summary` / `open-transcript` on vinoWhisper sessions), and `line` (`u`) or `page` (`u`) for `vinosearch menu`. |
 | `Run(s matchId, s actionId)` | Rejects non-indexed IDs. Default action opens the file at the match (or plays the indexed recording for a session transcript, while `open-transcript` opens the text). `open-folder` opens the parent directory; `show-all` opens `vinosearch-settings --search`. |
 
 ### Opening at the match
@@ -37,7 +37,7 @@ Runs the same search logic as KRunner's `Match`, returning top text hits followe
 
 | Method | Description |
 |---|---|
-| `GetInitialResultSet(as terms)` | Joins `terms` and searches (returns empty for fewer than 3 characters). |
+| `GetInitialResultSet(as terms)` | Joins `terms` and searches (returns empty for fewer than 3 characters besides filters). |
 | `GetSubsearchResultSet(as previous, as terms)` | Runs a fresh semantic search. |
 | `GetResultMetas(as ids)` | Returns `id`, `name`, `description` (directory, location, and snippet), and `gicon`. |
 | `ActivateResult(s id, as terms, u timestamp)` | Opens the file at the match. |

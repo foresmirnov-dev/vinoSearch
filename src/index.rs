@@ -6,9 +6,11 @@
 //! on, plaintext readable only by the user otherwise.
 
 mod ahead;
+mod among;
 pub mod code;
 pub mod encryption;
 pub mod estimate;
+mod filter;
 pub mod media;
 pub(crate) mod ocr_cache;
 pub mod opened;
@@ -21,6 +23,8 @@ mod vectors;
 mod words;
 
 pub use ahead::ReadAhead;
+pub use among::{Among, list};
+pub use filter::Query;
 pub use purge::*;
 pub use query::*;
 pub use schema::open;
