@@ -14,7 +14,7 @@ Ask how to rotate a signing key and vinoSearch finds `signing-keys.md`. Search f
 - Works from KRunner, GNOME Shell, the terminal, or launchers like fuzzel and rofi.
 - Opens the file at the match: the line, the PDF page or the timestamp.
 - Notices changed files as you save them.
-- Runs on your Intel NPU, with GPU and CPU fallback. It only goes online to download OpenVINO and the models, and to check for updates when you ask.
+- Runs on your Intel NPU, with GPU and CPU fallback. It only goes online to download OpenVINO and the models, and to check for updates when you ask or turn on reminders.
 
 ## Install
 

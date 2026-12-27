@@ -28,7 +28,7 @@ This installs binaries into `~/.local/bin` (`x86_64`, glibc 2.39+), downloads Op
 
 ## Upgrading
 
-Click **Check for updates** on the settings window's About page, or run `vinosearch-upgrade` (pass a tag like `vinosearch-upgrade v6` for a specific release).
+Click **Check for updates** on the settings window's About page, or run `vinosearch-upgrade` (pass a tag like `vinosearch-upgrade v6` for a specific release). Settings can also remind you once a day, or install updates by itself while nothing is being indexed; both are off by default. A build from source is never touched, and a system-wide Flatpak only gets the reminder, because installing there can ask for a password.
 
 ## Without the windows
 

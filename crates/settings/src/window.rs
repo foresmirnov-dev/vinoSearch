@@ -17,7 +17,6 @@ use vinosearch_shared::config::{
 
 use vinosearch_shared::dbus::{hold, seal};
 use vinosearch_shared::models;
-use vinosearch_shared::sandbox;
 
 use crate::control::{Link, NOT_INSTALLED, Request, Status};
 use crate::{doctor, integration, portal};
@@ -267,34 +266,6 @@ struct SettingsWindow {
     models_dir: Option<PathBuf>,
 }
 
-/// The release installer leaves `~/.local/bin/vinosearch-upgrade`: About's Update button installs a
-/// release with it. A release's Flatpak bundle installs the next with `vinosearch flatpak-update`.
-/// A build from source has neither and links to the release.
-fn updater() -> vino_ui::update::Updater {
-    let updater =
-        vino_ui::update::Updater::new(vino_ui::App::Search, vinosearch_shared::version::VERSION);
-    if sandbox::flatpak_id().is_some() {
-        let release =
-            sandbox::info_value("Instance", "branch").as_deref() == Some(sandbox::RELEASE_BRANCH);
-        return if release {
-            updater.with_command([
-                integration::vinosearch().to_string_lossy().into_owned(),
-                "flatpak-update".into(),
-            ])
-        } else {
-            updater
-        };
-    }
-    match std::env::var_os("HOME")
-        .map(|home| PathBuf::from(home).join(".local/bin/vinosearch-upgrade"))
-    {
-        Some(upgrade) if upgrade.is_file() => {
-            updater.with_command([upgrade.to_string_lossy().into_owned()])
-        }
-        _ => updater,
-    }
-}
-
 impl SettingsWindow {
     fn new(ctx: &egui::Context, page: Option<Page>) -> Self {
         let config_path = config::default_path().unwrap_or_default();
@@ -348,7 +319,7 @@ impl SettingsWindow {
             kde_header: theme::kde_header(),
             app_title_bar: false,
             text_scale: 1.0,
-            updater: updater(),
+            updater: crate::updates::updater(),
             models_dir: models::dir().ok(),
         };
         window.reload_config();
@@ -541,6 +512,9 @@ impl SettingsWindow {
             self.catch_up_on_focus(ctx);
         }
         self.focused = focused;
+        // The service installs: it knows when nothing is being indexed.
+        let reminders = self.config.update_reminders();
+        vino_ui::about::remind(ctx, &mut self.updater, reminders, false);
         self.take_picked_folder();
         let shared = self
             .link
@@ -628,7 +602,10 @@ impl SettingsWindow {
                         page.title(),
                         page.title(),
                         self.page == page,
-                        None,
+                        match page {
+                            Page::About => self.updater.available(),
+                            _ => None,
+                        },
                     )
                     .clicked()
                     {

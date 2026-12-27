@@ -24,6 +24,8 @@ player = "mpv"              # plays media results at their timestamp (mpv, vlc, 
 rank_opened = true          # list files opened from results higher among near ties; false forgets them [default: true]
 system_title_bar = true     # off by default; the desktop's title bar on the settings and search windows
 system_colors = true        # off by default; KDE's color scheme, or another desktop's accent color, on both windows
+update_reminders = true     # off by default; the service checks GitHub once a day and shows one notification per release
+auto_update = true          # off by default; with update_reminders, installs the release too while nothing is being indexed
 
 [formats.text]
 min_score = 0.65            # lower values return more, looser matches

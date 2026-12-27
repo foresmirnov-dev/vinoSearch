@@ -10,5 +10,6 @@ pub mod power;
 pub mod sched;
 pub mod start;
 pub mod tray;
+pub mod update_reminder;
 pub mod watch;
 pub mod worker;
