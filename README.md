@@ -11,7 +11,7 @@ Ask how to rotate a signing key and vinoSearch finds `signing-keys.md`. Search f
 ## What it does
 
 - Searches Markdown and plain text out of the box. Turn on photos, documents, audio, video, source code and [vinoWhisper](https://github.com/karanshukla/vinoWhisper) sessions if you want them.
-- Understands filters typed in plain words: "pdfs about the lease over 5 mb", "videos longer than 10 minutes".
+- Understands filters typed in plain words: "pdfs about the lease over 5 mb", "videos longer than 10 minutes", "images not screenshots".
 - Works from KRunner, GNOME Shell, the terminal, or launchers like fuzzel and rofi.
 - Opens the file at the match: the line, the PDF page or the timestamp.
 - Notices changed files as you save them.

@@ -99,11 +99,28 @@ pub const DEFAULT_IMAGE_MIN_SCORE: f32 = 0.68;
 pub const DEFAULT_MEDIA_MIN_SCORE: f32 = 0.68;
 /// Initial limit offered when skipping long audio and video is turned on.
 pub const DEFAULT_MEDIA_MAX_MINUTES: f64 = 60.0;
-/// Audio and video files, by extension. Not `ts`: TypeScript has it.
-pub const MEDIA_EXTENSIONS: &[&str] = &[
-    "mp4", "m4v", "mkv", "webm", "mov", "avi", "mpg", "mpeg", "wmv", "mp3", "m4a", "aac", "flac",
-    "ogg", "oga", "opus", "wav", "wma",
+/// Not `ts`: TypeScript has it.
+pub const VIDEO_EXTENSIONS: &[&str] = &[
+    "mp4", "m4v", "mkv", "webm", "mov", "avi", "mpg", "mpeg", "wmv",
 ];
+const AUDIO_EXTENSIONS: &[&str] = &[
+    "mp3", "m4a", "aac", "flac", "ogg", "oga", "opus", "wav", "wma",
+];
+pub const MEDIA_EXTENSIONS: &[&str] = &joined::<{ VIDEO_EXTENSIONS.len() + AUDIO_EXTENSIONS.len() }>(
+    VIDEO_EXTENSIONS,
+    AUDIO_EXTENSIONS,
+);
+
+const fn joined<const N: usize>(a: &[&'static str], b: &[&'static str]) -> [&'static str; N] {
+    let mut out = [""; N];
+    let mut i = 0;
+    while i < N {
+        out[i] = if i < a.len() { a[i] } else { b[i - a.len()] };
+        i += 1;
+    }
+    out
+}
+
 /// HEIC, HEIF and AVIF need libheif's heif-convert installed; without
 /// it they are counted and skipped.
 pub const DEFAULT_IMAGE_EXTENSIONS: &[&str] = &[
