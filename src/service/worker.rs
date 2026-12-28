@@ -745,9 +745,17 @@ fn reencrypt<E: Embed>(
 ) -> Result<()> {
     *conn = rusqlite::Connection::open_in_memory()?;
     apply_encryption(status, db, want, rekey, &Sealer::default().asked());
-    *conn = index::open(db)?;
-    if let Some(l) = loaded.as_mut() {
-        l.vectors = Vectors::load(conn)?;
+    match index::open(db) {
+        Ok(opened) => {
+            *conn = opened;
+            if let Some(l) = loaded.as_mut() {
+                l.vectors = Vectors::load(conn)?;
+            }
+        }
+        Err(e) => {
+            *loaded = None;
+            eprintln!("encryption: {e:#} (worker staying alive while index waits)");
+        }
     }
     Ok(())
 }
