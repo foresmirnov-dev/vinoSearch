@@ -55,6 +55,12 @@ const BOX_THRESH: f32 = 0.5;
 const UNCLIP: f32 = 1.6;
 const MIN_SIDE: usize = 3;
 const MIN_SCORE: f32 = 0.5;
+/// Hard cap on detected line boxes per image so dense textures cannot stall the worker.
+const MAX_LINES_PER_PAGE: usize = 250;
+/// Maximum consecutive identical characters before a line is treated as texture noise
+/// (pinned by `tests::repetitive_texture_hallucinations_are_dropped`,
+/// `tests::repetitive_noise_preserves_real_dates_amounts_and_ids`).
+const MAX_REPEAT_RUN: usize = 5;
 /// A line needs this many letters or digits, and under `SHORT` of them this
 /// probability, to be text rather than texture: photos with no text read as 1-2
 /// character lines at 0.3-0.8; real lines in the same images had 5 or more at 0.87+.
@@ -452,10 +458,62 @@ fn alnum(line: &str) -> usize {
         .sum()
 }
 
-/// Whether a recognised line is worth indexing; two CJK characters make a word.
+/// Whether a recognised line is worth indexing; two CJK characters make a word
+/// only at high confidence, and repetitive texture hallucinations are dropped.
 fn is_text(line: &str, score: f32) -> bool {
     let n = alnum(line);
-    score >= MIN_SCORE && n >= MIN_ALNUM && (n >= SHORT || score >= SHORT_SCORE)
+    if score < MIN_SCORE || n < MIN_ALNUM || (n < SHORT && score < SHORT_SCORE) {
+        return false;
+    }
+    !is_repetitive_noise(line)
+}
+
+/// Reject texture hallucinations like `222222 222228 82222227`,
+/// `2002062+@2002062062062002`, or `000000` while preserving legitimate dates,
+/// amounts, phone numbers, and IDs.
+fn is_repetitive_noise(line: &str) -> bool {
+    let alnums: Vec<char> = line
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if alnums.len() < 6 {
+        return false;
+    }
+    let unique = unique_count(&alnums);
+    // Check runs on raw characters so separators like commas/spaces/hyphens
+    // in `10,000,000 ₽` or `+7 (999) 222-22-99` don't collapse into a fake run.
+    let mut run = 0usize;
+    let mut prev = None;
+    for ch in line.chars().map(|c| c.to_ascii_lowercase()) {
+        if !ch.is_alphanumeric() {
+            run = 0;
+            prev = None;
+            continue;
+        }
+        if prev == Some(ch) {
+            run += 1;
+            if run > MAX_REPEAT_RUN || (run >= MAX_REPEAT_RUN && ch != '0' && unique <= 2) {
+                return true;
+            }
+        } else {
+            run = 1;
+            prev = Some(ch);
+        }
+    }
+    if alnums.len() >= 14 && unique * 4 < alnums.len() {
+        return true;
+    }
+    let digits = alnums.iter().filter(|c| c.is_ascii_digit()).count();
+    digits * 10 >= alnums.len() * 8 && alnums.len() >= 14 && unique <= 4
+}
+
+fn unique_count(chars: &[char]) -> usize {
+    chars
+        .iter()
+        .copied()
+        .collect::<std::collections::HashSet<_>>()
+        .len()
 }
 
 pub fn read_dict(path: &Path) -> Result<Vec<String>> {
@@ -726,7 +784,7 @@ impl Ocr {
         } = letterbox(img, shape);
         let found = self.det[d].run(&input, |prob| boxes(prob, shape.1, scaled, scale))?;
         let mut page = Page::default();
-        for r in found {
+        for r in found.into_iter().take(MAX_LINES_PER_PAGE) {
             let Some(line) = crop(img, r) else { continue };
             let (text, score) = self.recognise(&line)?;
             let text = text.trim();
@@ -1028,6 +1086,45 @@ mod tests {
     #[test]
     fn two_cjk_characters_are_a_word() {
         assert!(is_text("出口", 0.9));
+    }
+
+    #[test]
+    fn repetitive_texture_hallucinations_are_dropped() {
+        for (noise, score) in [
+            ("222222 222228 82222227", 0.91),
+            ("2002062+@2002062062062002", 0.88),
+            ("000000", 0.95),
+            ("111111", 0.89),
+        ] {
+            assert!(!is_text(noise, score), "expected noise dropped: {noise}");
+        }
+        for (real, score) in [
+            ("Do Not Climb", 0.92),
+            ("C63 30 MA 6000 A", 0.87),
+            ("12.2026", 0.95),
+            ("禁止触摸攀爬", 0.90),
+            ("19,800,000 kip", 0.90),
+        ] {
+            assert!(is_text(real, score), "expected real text kept: {real}");
+        }
+    }
+
+    #[test]
+    fn repetitive_noise_preserves_real_dates_amounts_and_ids() {
+        for keep in [
+            "2026-02-20",
+            "01.02.2020 10:20",
+            "10,000,000 ₽",
+            "№ 000001",
+            "2022-2026",
+            "7707000770",
+            "+7 (999) 222-22-99",
+        ] {
+            assert!(!is_repetitive_noise(keep), "should keep {keep:?}");
+        }
+        assert!(is_repetitive_noise("222222 222228 82222227"));
+        assert!(is_repetitive_noise("00000000"));
+        assert!(is_repetitive_noise("2002062+@2002062062062002"));
     }
 
     #[test]
