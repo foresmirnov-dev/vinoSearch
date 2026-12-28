@@ -4,8 +4,8 @@ use super::conditions::{Condition, Side};
 use super::dates::{Period, age, ago, calendar, calendar_range, period};
 use super::folders::Folders;
 use super::vocabulary::{
-    AND, BEFORE, BETWEEN, COMPARISONS, FROM, IN, LENGTHS, MODIFIED, MODIFIED_IN, Measure, SINCE,
-    SIZES, TO, Units,
+    AND, BEFORE, BETWEEN, COMPARISONS, FROM, IN, LANGUAGES, LENGTHS, MODIFIED, MODIFIED_IN,
+    Measure, SINCE, SIZES, TO, Units, WRITTEN,
 };
 
 /// Words in the longest phrase a rule reads: "modified between
@@ -23,12 +23,28 @@ pub struct Phrase<'a> {
 }
 
 /// The conditions a phrase sets, if all of it is one the rule knows.
-type Rule = fn(&Phrase) -> Option<Vec<Condition>>;
+pub type Rule = fn(&Phrase) -> Option<Vec<Condition>>;
 
-const RULES: &[Rule] = &[size, length, last_changed, dated, modified, folder];
+pub const FOR_FILES: &[Rule] = &[size, length, last_changed, dated, modified, folder];
 
-pub fn conditions(phrase: &Phrase) -> Option<Vec<Condition>> {
-    RULES.iter().find_map(|rule| rule(phrase))
+/// Sizes, lengths and ages are what code is about, as in "delete rows older
+/// than 30 days" (pinned by
+/// `index::filter::tests::what_code_does_is_not_a_filter`).
+pub const FOR_CODE: &[Rule] = &[language, dated, modified, folder];
+pub const FOR_A_QUESTION_ABOUT_CODE: &[Rule] = &[language];
+
+/// "in python", "written in python"
+fn language(p: &Phrase) -> Option<Vec<Condition>> {
+    let words = p.words.strip_prefix(&[WRITTEN]).unwrap_or(p.words);
+    match words {
+        [IN, name] => Some(vec![written_in(name)?]),
+        _ => None,
+    }
+}
+
+pub fn written_in(name: &str) -> Option<Condition> {
+    let language = LANGUAGES.iter().find(|l| l.names.contains(&name))?;
+    Some(Condition::Language(language.extensions))
 }
 
 /// "over 5 mb"

@@ -15,9 +15,9 @@ mod rules;
 mod tests;
 mod vocabulary;
 
-pub(super) use conditions::{Condition, Sql, listed_kind};
 #[cfg(test)]
-pub(super) use conditions::{FileType, Side};
+pub(super) use conditions::Side;
+pub(super) use conditions::{Condition, FileType, Sql, listed_kind};
 
 use super::{Kind, scope};
 use anyhow::Result;
@@ -37,6 +37,11 @@ impl Filter {
     /// The conditions the index's tables decide.
     pub(super) fn sql(&self) -> impl Iterator<Item = Sql> {
         self.0.iter().filter_map(Condition::sql)
+    }
+
+    /// Code is only ever found by asking for it.
+    pub(super) fn is_for_code(&self) -> bool {
+        self.0.contains(&Condition::Type(FileType::Code))
     }
 
     /// Whether those a path decides all hold for `path`.
@@ -75,13 +80,15 @@ impl Query {
 
     fn parse_at(query: &str, now: i64, folders: &Folders) -> Self {
         let (text, kinds) = scope(query);
-        let read = (kinds != [Kind::Code])
-            .then(|| reader::read(text, now, folders))
-            .flatten()
-            .unwrap_or_else(|| reader::Read {
-                text: text.to_owned(),
-                ..Default::default()
-            });
+        let read = if kinds == [Kind::Code] {
+            reader::read_code(text, now, folders)
+        } else {
+            reader::read(text, now, folders)
+        };
+        let read = read.unwrap_or_else(|| reader::Read {
+            text: text.to_owned(),
+            ..Default::default()
+        });
         Query {
             text: read.text,
             kinds,

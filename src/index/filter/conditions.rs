@@ -37,6 +37,8 @@ pub enum Condition {
     /// Modified at this Unix time or later.
     Since(i64),
     Before(i64),
+    /// Code with one of these extensions.
+    Language(&'static [&'static str]),
     /// Anywhere in one of these folders.
     In(Vec<PathBuf>),
     Not(Box<Condition>),
@@ -63,7 +65,9 @@ impl Condition {
                 let Sql { clause, value } = inner.sql()?;
                 (format!("NOT ({clause})"), value)
             }
-            Self::Type(_) | Self::Screenshot | Self::Named(_) | Self::In(_) => return None,
+            Self::Type(_) | Self::Screenshot | Self::Named(_) | Self::Language(_) | Self::In(_) => {
+                return None;
+            }
         };
         Some(Sql { clause, value })
     }
@@ -76,6 +80,7 @@ impl Condition {
                 let name = path.file_stem().unwrap_or_default().to_string_lossy();
                 Some(words_in(&name).iter().any(|w| same_noun(w, word)))
             }
+            Self::Language(extensions) => Some(extensions.contains(&extension(path).as_str())),
             Self::In(folders) => Some(folders.iter().any(|f| path.starts_with(f))),
             Self::Not(inner) => inner.on_path(path).map(|holds| !holds),
             Self::Size(..) | Self::Length(..) | Self::Since(_) | Self::Before(_) => None,
@@ -102,6 +107,8 @@ pub enum FileType {
     Presentation,
     /// Text or a document of any format.
     Document,
+    /// Only what a `code:` query searches.
+    Code,
 }
 
 impl FileType {
@@ -119,6 +126,7 @@ impl FileType {
             Self::Spreadsheet => extract::unit(path) == "row",
             Self::Presentation => extract::unit(path) == "slide",
             Self::Document => matches!(kind, Kind::Text | Kind::Document),
+            Self::Code => kind == Kind::Code,
         }
     }
 }

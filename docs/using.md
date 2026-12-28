@@ -49,7 +49,23 @@ Say what kind of file you want in the query and vinoSearch filters by it. The wo
 - Sizes, dates and lengths can't be left out: use `under 5 mb`, not "not over 5 mb".
 - Only English wording is understood.
 
-These are searched as typed, with no filters: questions ("how to upload files over 5 mb"), anything in quotes, and `code:` queries. The CLI prints the filters it used.
+These are searched as typed, with no filters: questions ("how to upload files over 5 mb") and anything in quotes. The CLI prints the filters it used.
+
+### In code
+
+`code:` queries have a language filter, and take the date and folder filters above:
+
+| Query | Finds |
+|---|---|
+| `code: retry a download in python` | "retry a download" in Python files |
+| `code: python function to retry` | "function to retry" in Python files |
+| `code: parse config from last week` | "parse config" in code modified in the last 7 days |
+| `code: parse config in backend` | "parse config" in code in the folder `backend` |
+
+- `.h` files count as both C and C++.
+- A language goes before a folder of the same name.
+- Sizes, lengths and "older than" are searched as typed, since "delete rows older than 30 days" is about what the code does.
+- A question can have a language, as in "code: how do I retry in python", but no other filter.
 
 ## All results
 
@@ -82,6 +98,7 @@ Pass `--launcher "rofi -dmenu -i"` (or set `VINOSEARCH_LAUNCHER`) to use a custo
 ```bash
 vinosearch search "how do I rotate the signing key"
 vinosearch search "code: retry a failed download"   # search source code only
+vinosearch search "code: retry in python"            # and only Python
 vinosearch search "pdfs from last week over 5 mb"    # filter by type, date and size
 vinosearch search --json "boat insurance"            # as JSON, for scripts
 vinosearch similar ~/Pictures/IMG_2041.jpg           # find visually similar indexed photos
