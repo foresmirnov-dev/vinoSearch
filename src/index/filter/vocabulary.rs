@@ -56,7 +56,7 @@ pub const EXCLUDING: &[&str] = &[NOT, "except", "excluding"];
 pub const NOT: &str = "not";
 pub const JOINING_EXCLUSION: &[&str] = &["but", "and"];
 pub const AND: &str = "and";
-pub const LISTING: &[&str] = &[AND, "or"];
+pub const LISTING: &[&str] = &[AND, OR];
 
 /// A question is about what files say (pinned by
 /// `index::filter::tests::wording_that_is_not_about_the_file_is_left_alone`).
@@ -143,9 +143,39 @@ pub const AGES: Units = &[
     (&["year", "years"], 365.0 * DAY),
 ];
 
+pub struct MonthWords {
+    pub name: &'static str,
+    /// Counted only with a year: "letters from jan" may be from a person.
+    pub short: &'static [&'static str],
+}
+
+const fn month(name: &'static str, short: &'static [&'static str]) -> MonthWords {
+    MonthWords { name, short }
+}
+
+pub const MONTHS: &[MonthWords] = &[
+    month("january", &["jan"]),
+    month("february", &["feb"]),
+    month("march", &["mar"]),
+    month("april", &["apr"]),
+    month("may", &[]),
+    month("june", &["jun"]),
+    month("july", &["jul"]),
+    month("august", &["aug"]),
+    month("september", &["sep", "sept"]),
+    month("october", &["oct"]),
+    month("november", &["nov"]),
+    month("december", &["dec"]),
+];
+pub const BEFORE: &str = "before";
+pub const BETWEEN: &str = "between";
+pub const IN: &str = "in";
+pub const TO: &str = "to";
+pub const OR: &str = "or";
+
 pub const MODIFIED: &[&str] = &["modified", "changed", "edited"];
 pub const FROM: &str = "from";
 pub const SINCE: &str = "since";
 /// Without "modified" before them these are about the content: "revenue in
 /// the last 3 months".
-pub const MODIFIED_IN: &[&str] = &[FROM, SINCE, "in", "within"];
+pub const MODIFIED_IN: &[&str] = &[FROM, SINCE, IN, "within"];

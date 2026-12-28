@@ -2,9 +2,10 @@
 //! or at the end, and what to leave out. What's between is searched for.
 
 use super::conditions::{Condition, FileType};
+use super::dates::ends_in_month;
 use super::rules::{self, Phrase};
 use super::vocabulary::{
-    ABOUT, AND, ANY_TYPE, EXCLUDING, JOINING_EXCLUSION, LISTING, NOT, QUESTIONS, REVERSING,
+    ABOUT, AND, ANY_TYPE, EXCLUDING, JOINING_EXCLUSION, LISTING, NOT, OR, QUESTIONS, REVERSING,
     SCREENSHOT, TYPES,
 };
 use std::ops::Range;
@@ -133,6 +134,9 @@ impl Reader<'_> {
         let found = lengths()
             .filter(|n| from + n <= end)
             .find_map(|n| self.phrase(from..from + n))?;
+        if self.goes_on(&found.0) {
+            return None;
+        }
         self.left.start = found.0.end;
         Some(found)
     }
@@ -155,6 +159,17 @@ impl Reader<'_> {
         }
         self.left.end = from;
         Some(found)
+    }
+
+    /// Whether the words after a phrase change what it means: "from 2022 or
+    /// 2023", "from march 5" (pinned by
+    /// `index::filter::tests::a_date_that_goes_on_is_not_cut_short`).
+    fn goes_on(&self, phrase: &Range<usize>) -> bool {
+        let Some(next) = self.words[..self.left.end].get(phrase.end) else {
+            return false;
+        };
+        let a_day = next.starts_with(|c: char| c.is_ascii_digit());
+        *next == OR || a_day && ends_in_month(&self.words[phrase.clone()])
     }
 
     fn phrase(&self, at: Range<usize>) -> Option<Found> {
