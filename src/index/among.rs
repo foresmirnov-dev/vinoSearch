@@ -1,9 +1,9 @@
 //! The indexed files a query's filters leave, and the chunks to search for them.
 
-use super::filter::{Filter, listed_kind};
+use super::filter::{Filter, Sql, listed_kind};
 use super::{Hit, Kind};
 use anyhow::Result;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, params_from_iter};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -77,33 +77,22 @@ impl Among {
 
 /// Newest first. Never code, which only a `code:` query finds.
 fn files(conn: &Connection, filter: &Filter) -> Result<Vec<File>> {
-    let mut stmt = conn.prepare(
-        "SELECT f.id, f.path, f.sha256 FROM files f
-         WHERE (?1 IS NULL OR f.size > ?1) AND (?2 IS NULL OR f.size < ?2)
-           AND (?3 IS NULL OR f.mtime >= ?3) AND (?4 IS NULL OR f.mtime < ?4)
-           AND (?5 IS NULL AND ?6 IS NULL OR EXISTS (
-               SELECT 1 FROM files g JOIN media m ON m.file_id = g.id
-               WHERE (g.id = f.id OR g.sha256 = f.sha256)
-                 AND (?5 IS NULL OR m.seconds > ?5) AND (?6 IS NULL OR m.seconds < ?6)))
-         ORDER BY f.mtime DESC, f.path",
-    )?;
-    let rows = stmt.query_map(
-        params![
-            filter.over_bytes,
-            filter.under_bytes,
-            filter.since,
-            filter.before,
-            filter.longer_than,
-            filter.shorter_than,
-        ],
-        |r| {
-            Ok(File {
-                id: r.get(0)?,
-                path: r.get(1)?,
-                sha256: r.get(2)?,
-            })
-        },
-    )?;
+    let mut sql = "SELECT f.id, f.path, f.sha256 FROM files f WHERE TRUE".to_owned();
+    let mut values = Vec::new();
+    for Sql { clause, value } in filter.sql() {
+        sql.push_str(" AND ");
+        sql.push_str(&clause);
+        values.push(value);
+    }
+    sql.push_str(" ORDER BY f.mtime DESC, f.path");
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params_from_iter(values), |r| {
+        Ok(File {
+            id: r.get(0)?,
+            path: r.get(1)?,
+            sha256: r.get(2)?,
+        })
+    })?;
     let mut out = Vec::new();
     for file in rows {
         let file = file?;
@@ -151,11 +140,12 @@ pub fn list(conn: &Connection, filter: &Filter, k: usize) -> Result<Vec<Hit>> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::filter::FileType;
+    use super::super::filter::{Condition, FileType, Side};
     use super::super::test_support::Scratch;
     use super::super::{Vectors, search, search_among, tests::axis};
     use super::*;
     use crate::ml::embed::DIM;
+    use rusqlite::params;
 
     /// A file with a chunk along `axis`, unless it is a copy.
     fn add(conn: &Connection, path: &str, size: i64, mtime: i64, sha: &str, along: Option<usize>) {
@@ -180,10 +170,7 @@ mod tests {
     }
 
     fn over(bytes: i64) -> Filter {
-        Filter {
-            over_bytes: Some(bytes),
-            ..Filter::default()
-        }
+        Filter(vec![Condition::Size(Side::Over, bytes)])
     }
 
     fn along_axis_0() -> Vec<f32> {
@@ -238,10 +225,7 @@ mod tests {
         add(&conn, "/old.md", 10, 100, "same", Some(0));
         add(&conn, "/new.md", 10, 900, "same", None);
         let vectors = Vectors::load(&conn).unwrap();
-        let recent = Filter {
-            since: Some(500),
-            ..Filter::default()
-        };
+        let recent = Filter(vec![Condition::Since(500)]);
         let among = Among::find(&conn, &recent).unwrap();
         let q = along_axis_0();
         let hits = search_among(&conn, &vectors, &q, None, among.as_ref(), Kind::Text, 5).unwrap();
@@ -262,6 +246,16 @@ mod tests {
         assert_eq!(hits[0].copies, ["/copy.md"]);
         assert_eq!(paths(hits), ["/new.md", "/old.md"]);
         assert_eq!(list(&conn, &over(5_000_000), 1).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_condition_on_the_index_can_be_reversed() {
+        let dir = Scratch::new("among-not");
+        let conn = dir.db();
+        add(&conn, "/small.md", 10, 0, "a", None);
+        add(&conn, "/big.md", 6_000_000, 0, "b", None);
+        let not_over = Filter(vec![Condition::Size(Side::Over, 5_000_000).not()]);
+        assert_eq!(paths(list(&conn, &not_over, 10).unwrap()), ["/small.md"]);
     }
 
     #[test]
@@ -305,13 +299,10 @@ mod tests {
             )
             .unwrap();
         }
-        let mut filter = Filter {
-            longer_than: Some(600.0),
-            ..Filter::default()
-        };
+        let mut filter = Filter(vec![Condition::Length(Side::Over, 600.0)]);
         let long = paths(list(&conn, &filter, 10).unwrap());
         assert_eq!(long, ["/long.mp3", "/long.mp4"]);
-        filter.file_type = Some(FileType::Video);
+        filter.0.push(Condition::Type(FileType::Video));
         assert_eq!(paths(list(&conn, &filter, 10).unwrap()), ["/long.mp4"]);
     }
 }
