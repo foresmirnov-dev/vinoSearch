@@ -606,6 +606,62 @@ fn typing_searches_once_it_pauses_and_errors_are_said() {
 }
 
 #[test]
+fn clicking_an_example_searches_for_it() {
+    let (w, asked_, dir) = window("", "example");
+    let mut h = harness(w, WIDE);
+    h.get_by_role_and_label(Role::Button, "files from this month")
+        .click();
+    settle(&mut h);
+    asked(
+        &asked_,
+        &mut h,
+        &Ask::Search(0, "files from this month".into()),
+    );
+    answered(&mut h);
+    assert_eq!(h.state().query, "files from this month");
+    h.get_by_role_and_label(Role::Heading, "Images (2)");
+    assert!(
+        h.query_by_label("\"boat insurance\"").is_none(),
+        "the results take the examples' place"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_down_key_reaches_the_examples() {
+    let (w, asked_, dir) = window("", "example-keys");
+    let mut h = harness(w, WIDE);
+    h.key_press(Key::ArrowDown);
+    settle(&mut h);
+    let first = "how do I renew my passport";
+    assert!(h.get_by_role_and_label(Role::Button, first).is_focused());
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    asked(&asked_, &mut h, &Ask::Search(0, first.into()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn emptying_the_box_goes_back_to_the_examples() {
+    let (w, _asked, dir) = window("tent", "emptied");
+    let mut h = harness(w, NARROW);
+    answered(&mut h);
+    show_the_action_bar(&mut h);
+    let field = h.get_by_role_and_label(Role::TextInput, "Search");
+    field.focus();
+    settle(&mut h);
+    for _ in 0.."tent".len() {
+        h.key_press(Key::Backspace);
+        h.key_press(Key::Delete);
+    }
+    settle(&mut h);
+    assert_eq!(h.state().query, "");
+    assert!(h.state().results.is_empty() && h.state().selected.is_none());
+    h.get_by_role_and_label(Role::Button, "files from this month");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn an_older_answer_never_replaces_a_newer_one() {
     let (mut w, _asked, dir) = window("", "stale");
     w.asked = 2;
