@@ -73,6 +73,19 @@ Select **Show all results** on a KRunner match, or click the vinoSearch icon nex
 
 Press `Enter` or double-click a result to open it. Action buttons at the bottom provide **Open folder** and **Copy file** (requires `wl-copy`).
 
+While the box is empty, the window shows a few searches to try. Click one to run it. The ones for photos, documents, code, and audio or video only show when that file type is on:
+
+| Search | What it shows |
+|---|---|
+| `how do I renew my passport` | Ask a question |
+| `photos of a beach at sunset` | Describe a photo |
+| `pdfs from this year over 1 mb` | Filter by type, date and size |
+| `videos longer than 10 minutes` | Filter by length |
+| `code: retry a failed download in python` | Search source code |
+| `"boat insurance"` | Find exact words |
+| `meeting notes from last week` | Filter by date |
+| `files from this month` | List files, newest first |
+
 You can also launch the search window directly with `vinosearch-settings --search "query"`, via the **App menu** toggle under **Integration**, or from the **Search Files** action in Flatpak.
 
 ## The tray icon

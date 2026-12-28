@@ -24,7 +24,9 @@ use vino_ui::theme;
 use vino_ui::widgets::{self, Button, MenuItem};
 
 use super::tilde;
+use vinosearch_shared::config::Formats;
 
+mod examples;
 mod source;
 mod thumbs;
 
@@ -159,6 +161,8 @@ pub struct SearchWindow {
     focus_query: bool,
     focus_first: bool,
     now: fn() -> i64,
+    /// The file types that are on, for the examples.
+    formats: Formats,
     focused: bool,
     kde_header: Option<theme::KdeHeader>,
     app_title_bar: bool,
@@ -189,6 +193,7 @@ impl SearchWindow {
             focus_query: true,
             focus_first: false,
             now: unix_now,
+            formats: Formats::default(),
             focused: true,
             kde_header: theme::kde_header(),
             app_title_bar: false,
@@ -210,6 +215,17 @@ impl SearchWindow {
         self.searched = query.clone();
         self.searching = true;
         self.link.send(Ask::Search(self.asked, query));
+    }
+
+    /// Back to an empty window. An answer still on its way is dropped.
+    fn forget_the_search(&mut self) {
+        self.asked += 1;
+        self.searched.clear();
+        self.typed_at = None;
+        self.searching = false;
+        self.results.clear();
+        self.error = None;
+        self.selected = None;
     }
 
     fn act(&mut self, act: Act, f: &Found) {
@@ -316,6 +332,7 @@ impl SearchWindow {
     }
 
     fn catch_up_on_focus(&mut self, ctx: &egui::Context) {
+        self.formats = super::saved_formats();
         let look = super::saved_look();
         theme::use_system_colours(ctx, look.system_colors);
         theme::follow_desktop(ctx);
@@ -428,7 +445,11 @@ impl SearchWindow {
             field.request_focus();
         }
         if field.changed() {
-            self.typed_at = Some(ui.input(|i| i.time));
+            if self.query.trim().is_empty() {
+                self.forget_the_search();
+            } else {
+                self.typed_at = Some(ui.input(|i| i.time));
+            }
         }
         if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
             if !self.query.trim().is_empty() {
@@ -659,6 +680,9 @@ impl SearchWindow {
         if let Some(status) = status {
             let label = ui.add(egui::Label::new(status).wrap());
             a11y::live(&label);
+            if self.searched.is_empty() && self.query.trim().is_empty() {
+                self.examples(ui);
+            }
             return;
         }
         let mut first = std::mem::take(&mut self.focus_first);
@@ -683,6 +707,46 @@ impl SearchWindow {
             }
             section(ui, "Text and documents", texts.len());
             self.list(ui, &texts, &mut first);
+        }
+    }
+
+    /// Searches to click, each with what it shows: beside it, or under it in a
+    /// narrow window.
+    fn examples(&mut self, ui: &mut egui::Ui) {
+        let p = theme::palette(ui.ctx());
+        let mut first = std::mem::take(&mut self.focus_first);
+        let mut chosen = None;
+        ui.add_space(12.0);
+        let mut example = |ui: &mut egui::Ui, e: &examples::Example| {
+            let button = ui.add(Button::secondary(e.query).icon(Icon::Search).small());
+            if std::mem::take(&mut first) {
+                button.request_focus();
+            }
+            if button.clicked() {
+                chosen = Some(e.query);
+            }
+            ui.label(RichText::new(e.shows).size(12.5).color(p.muted));
+        };
+        if ui.available_width() >= widgets::COMPACT_MAX {
+            egui::Grid::new("examples")
+                .num_columns(2)
+                .spacing([16.0, 10.0])
+                .show(ui, |ui| {
+                    for e in examples::for_formats(&self.formats) {
+                        example(ui, e);
+                        ui.end_row();
+                    }
+                });
+        } else {
+            for e in examples::for_formats(&self.formats) {
+                example(ui, e);
+                ui.add_space(6.0);
+            }
+        }
+        if let Some(query) = chosen {
+            self.query = query.to_owned();
+            self.search();
+            self.focus_query = true;
         }
     }
 
@@ -1128,6 +1192,7 @@ pub fn run(app_id: &str, query: &str) -> ExitCode {
             theme::use_system_colours(&cc.egui_ctx, look.system_colors);
             let mut window = SearchWindow::with(&query, source::Runner::default());
             window.app_title_bar = app_title_bar;
+            window.formats = super::saved_formats();
             window.text_scale = theme::text_scale();
             cc.egui_ctx.set_zoom_factor(window.text_scale);
             Ok(Box::new(window))

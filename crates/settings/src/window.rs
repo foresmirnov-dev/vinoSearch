@@ -787,10 +787,19 @@ struct Look {
     system_colors: bool,
 }
 
-fn saved_look() -> Look {
-    let config = config::default_path()
+fn saved_config() -> Option<Config> {
+    config::default_path()
         .and_then(|path| Config::load(&path))
-        .ok();
+        .ok()
+}
+
+/// The file types that are on; the defaults when config.toml can't be read.
+fn saved_formats() -> config::Formats {
+    saved_config().map(|c| c.formats).unwrap_or_default()
+}
+
+fn saved_look() -> Look {
+    let config = saved_config();
     Look {
         system_title_bar: config.as_ref().is_some_and(Config::system_title_bar),
         system_colors: config.as_ref().is_some_and(Config::system_colors),
