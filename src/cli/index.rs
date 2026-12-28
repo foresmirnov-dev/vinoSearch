@@ -28,8 +28,11 @@ pub fn index(
         );
         return Ok(true);
     }
-    let mut emb = embedder(openvino_dir, &s.device)?;
     let db = index::default_db()?;
+    let Some(_indexing_lock) = encryption::try_hold_indexing(&db)? else {
+        bail!("another `vinosearch index` is already running; try again once it finishes");
+    };
+    let mut emb = embedder(openvino_dir, &s.device)?;
     let mut conn = open_as_configured(&db, s)?;
     for root in paths {
         index_root(&mut conn, &mut emb, root, s)?;

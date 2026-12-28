@@ -891,7 +891,11 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
             for r in arrived.requests {
                 self.apply_request(r)?;
             }
-            let item = next_item(&self.status, &self.conn, self.rest_ready, self.media_models);
+            let item = if encryption::is_cli_indexing(&self.db) {
+                None
+            } else {
+                next_item(&self.status, &self.conn, self.rest_ready, self.media_models)
+            };
             let Some(item) = item else {
                 if std::mem::take(&mut self.did_work) {
                     finish_run(&self.status, std::mem::take(&mut self.run));

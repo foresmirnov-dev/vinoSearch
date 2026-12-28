@@ -586,3 +586,18 @@ fn a_tpm_sealed_index_is_never_moved_to_the_keyring() {
         "not sealed again in the keyring"
     );
 }
+
+#[test]
+fn indexing_lock_blocks_second_holder_and_reports_busy() {
+    let dir = crate::index::test_support::Scratch::new("indexing-lock");
+    let db = dir.join("index.sqlite");
+    assert!(!is_cli_indexing(&db));
+    let guard = try_hold_indexing(&db)
+        .unwrap()
+        .expect("first lock succeeds");
+    assert!(is_cli_indexing(&db));
+    assert!(try_hold_indexing(&db).unwrap().is_none());
+    drop(guard);
+    assert!(!is_cli_indexing(&db));
+    assert!(try_hold_indexing(&db).unwrap().is_some());
+}

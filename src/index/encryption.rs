@@ -578,7 +578,11 @@ pub fn hold_shared(db: &Path) -> Result<()> {
 }
 
 fn private_lock(db: &Path) -> Result<File> {
-    let p = sibling(db, ".lock");
+    named_lock(db, ".lock")
+}
+
+fn named_lock(db: &Path, suffix: &str) -> Result<File> {
+    let p = sibling(db, suffix);
     private_parent(&p)?;
     OpenOptions::new()
         .read(true)
@@ -588,6 +592,58 @@ fn private_lock(db: &Path) -> Result<File> {
         .mode(0o600)
         .open(&p)
         .with_context(|| p.display().to_string())
+}
+
+/// Exclusive advisory lock held by CLI `vinosearch index` so the background
+/// daemon defers indexing instead of racing on the same files and NPU.
+pub struct IndexingGuard {
+    _file: File,
+}
+
+/// Acquire the CLI indexing lock without blocking; returns `Ok(None)` when
+/// another CLI `vinosearch index` already holds it. Uses Linux OFD write locks
+/// so `is_cli_indexing` can probe non-destructively via `F_OFD_GETLK` without
+/// ever contending with a concurrent acquirer.
+pub fn try_hold_indexing(db: &Path) -> Result<Option<IndexingGuard>> {
+    let file = named_lock(db, ".indexing.lock")?;
+    let mut fl = libc::flock {
+        l_type: libc::F_WRLCK as libc::c_short,
+        l_whence: libc::SEEK_SET as libc::c_short,
+        l_start: 0,
+        l_len: 0,
+        l_pid: 0,
+    };
+    // SAFETY: valid fd and initialized flock struct.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_OFD_SETLK, &mut fl) } == 0 {
+        return Ok(Some(IndexingGuard { _file: file }));
+    }
+    let err = std::io::Error::last_os_error();
+    if matches!(err.raw_os_error(), Some(libc::EAGAIN | libc::EACCES)) {
+        Ok(None)
+    } else {
+        Err(err.into())
+    }
+}
+
+/// True when a CLI `vinosearch index` currently holds the indexing lock.
+/// Uses `F_OFD_GETLK`, which never acquires the lock itself.
+pub fn is_cli_indexing(db: &Path) -> bool {
+    let p = sibling(db, ".indexing.lock");
+    let Ok(file) = File::open(&p) else {
+        return false;
+    };
+    let mut fl = libc::flock {
+        l_type: libc::F_RDLCK as libc::c_short,
+        l_whence: libc::SEEK_SET as libc::c_short,
+        l_start: 0,
+        l_len: 0,
+        l_pid: 0,
+    };
+    // SAFETY: valid fd and initialized flock struct.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_OFD_GETLK, &mut fl) } != 0 {
+        return false;
+    }
+    fl.l_type != libc::F_UNLCK as libc::c_short
 }
 
 fn flock(f: &File, op: libc::c_int) -> std::io::Result<()> {
