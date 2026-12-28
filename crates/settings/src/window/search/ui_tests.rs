@@ -864,6 +864,31 @@ fn a_past_search_is_saved_and_removed_from_the_keyboard() {
 }
 
 #[test]
+fn typing_goes_on_from_the_end_of_a_search_that_was_clicked() {
+    for (typed, clicked, filled) in [
+        ("", "café boats", "café boats"),
+        ("", "files from this month", "files from this month"),
+        (
+            "pdfs about tents over 5 mb",
+            "Remove filter: pdfs",
+            "tents over 5 mb",
+        ),
+    ] {
+        let searches = vec![past("café boats", "", false)];
+        let (w, _asked, dir) = window_with(typed, "caret", searches);
+        let mut h = harness(w, WIDE);
+        listed(&mut h);
+        answered(&mut h);
+        press(&mut h, clicked);
+        h.get_by_role_and_label(Role::TextInput, "Search")
+            .type_text(" more");
+        settle(&mut h);
+        assert_eq!(h.state().query, format!("{filled} more"), "{clicked}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn only_a_few_recent_searches_show_until_asked_for_more() {
     let many = (0..past::FEW + 3)
         .map(|i| past(&format!("search {i}"), "", false))

@@ -175,6 +175,7 @@ pub struct SearchWindow {
     link: Link,
     thumbs: Thumbs,
     focus_query: bool,
+    caret_to_end: bool,
     focus_first: bool,
     now: fn() -> i64,
     /// The file types that are on, for the examples.
@@ -212,6 +213,7 @@ impl SearchWindow {
             link: Link::start(source),
             thumbs: Thumbs::default(),
             focus_query: true,
+            caret_to_end: false,
             focus_first: false,
             now: unix_now,
             formats: Formats::default(),
@@ -248,6 +250,13 @@ impl SearchWindow {
         self.typed_filters.clear();
         self.error = None;
         self.selected = None;
+    }
+
+    /// Puts `query` in the box as if it had been typed, to type on from.
+    fn fill(&mut self, query: String) {
+        self.query = query;
+        self.focus_query = true;
+        self.caret_to_end = true;
     }
 
     fn made(&self) -> Made {
@@ -535,6 +544,9 @@ impl SearchWindow {
         if self.focus_query {
             self.focus_query = false;
             field.request_focus();
+        }
+        if std::mem::take(&mut self.caret_to_end) {
+            put_caret_at_the_end(ui, field.id, &self.query);
         }
         if field.changed() {
             if self.query.trim().is_empty() {
@@ -851,8 +863,7 @@ impl SearchWindow {
         });
         ui.add_space(8.0);
         if let Some(query) = chosen {
-            self.query = query;
-            self.focus_query = true;
+            self.fill(query);
             if self.query.is_empty() {
                 self.forget_the_search();
             } else {
@@ -967,10 +978,9 @@ impl SearchWindow {
                 Ask::Save(s.query.clone(), s.filters.to_text())
             });
         } else if row.clicked() {
-            self.query = s.query.clone();
+            self.fill(s.query.clone());
             self.filters = s.filters.clone();
             self.search();
-            self.focus_query = true;
         }
     }
 
@@ -1008,9 +1018,8 @@ impl SearchWindow {
             }
         }
         if let Some(query) = chosen {
-            self.query = query.to_owned();
+            self.fill(query.to_owned());
             self.search();
-            self.focus_query = true;
         }
     }
 
@@ -1335,6 +1344,14 @@ fn arrows(
 /// would drop its focus.
 fn result_id(f: &Found) -> egui::Id {
     egui::Id::unique(("vinosearch-result", &f.path))
+}
+
+fn put_caret_at_the_end(ui: &egui::Ui, field: egui::Id, text: &str) {
+    let mut state = egui::text_edit::TextEditState::load(ui.ctx(), field).unwrap_or_default();
+    let end = egui::text::CCursor::end_of_str(text);
+    let caret = egui::text::CCursorRange::one(end);
+    state.cursor.set_char_range(Some(caret));
+    state.store(ui.ctx(), field);
 }
 
 /// A filter's menu with an icon before it, named by `label` for a screen reader and kept on one
