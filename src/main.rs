@@ -98,6 +98,9 @@ enum Command {
         /// Number of results.
         #[arg(short, default_value_t = 10)]
         n: usize,
+        /// Output JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Find indexed images visually similar to IMAGE.
     Similar {
@@ -108,6 +111,9 @@ enum Command {
         /// Minimum similarity score (-1 to 1) [default: none]
         #[arg(long)]
         min_score: Option<f32>,
+        /// Output JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Evaluate search quality against a testbed directory.
     Eval {
@@ -352,7 +358,9 @@ fn run(cli: Cli) -> Result<bool> {
             Ok(true)
         }
         Command::Watch => cli::service::watch(worker_options(openvino_dir, s)?),
-        Command::Search { query, n } => cli::search::search(&query, n, openvino_dir, &s),
+        Command::Search { query, n, json } => {
+            cli::search::search(&query, n, json, openvino_dir, &s)
+        }
         Command::Eval {
             testbed,
             queries,
@@ -387,7 +395,8 @@ fn run(cli: Cli) -> Result<bool> {
             image,
             n,
             min_score,
-        } => cli::search::similar(image, n, min_score, openvino_dir, &s),
+            json,
+        } => cli::search::similar(image, n, min_score, json, openvino_dir, &s),
         Command::Extract { .. }
         | Command::FlatpakExports { .. }
         | Command::FlatpakUpdate { .. } => {

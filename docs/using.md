@@ -78,11 +78,38 @@ Pass `--launcher "rofi -dmenu -i"` (or set `VINOSEARCH_LAUNCHER`) to use a custo
 vinosearch search "how do I rotate the signing key"
 vinosearch search "code: retry a failed download"   # search source code only
 vinosearch search "pdfs from last week over 5 mb"    # filter by type, date and size
+vinosearch search --json "boat insurance"            # as JSON, for scripts
 vinosearch similar ~/Pictures/IMG_2041.jpg           # find visually similar indexed photos
 vinosearch read-text screenshot.png                  # print extracted OCR text
 vinosearch estimate ~/Development                    # estimate indexing duration and size
 vinosearch doctor                                    # verify NPU, driver, and runtime
 vinosearch doctor --json                             # as JSON: {"checks": [...], "failed": [names]}
 ```
+
+`search --json` and `similar --json` print one object on stdout; timings stay on stderr:
+
+```json
+{
+  "filters": ["pdfs"],
+  "results": [
+    {
+      "path": "/home/me/Documents/lease.pdf",
+      "kind": "document",
+      "score": 0.8123,
+      "snippet": "The tenant may end the lease with...",
+      "unit": "page",
+      "at": 3,
+      "mtime": 1766870400,
+      "copies": []
+    }
+  ]
+}
+```
+
+- `kind`, `unit`, `at` and `mtime` mean what they do in [`Search` over D-Bus](dbus.md#devvinosearchcontrol1). `at` is 0 when there is no position.
+- `score` is `null` when the query is filters alone, since nothing is scored.
+- `copies` lists other indexed files with the same content.
+- Files deleted since they were indexed are left out.
+- No matches is an empty `results` and exit code 0.
 
 Run `vinosearch --help` for all subcommands and flags.
