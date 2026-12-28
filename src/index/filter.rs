@@ -8,6 +8,7 @@
 
 mod conditions;
 mod dates;
+mod folders;
 mod reader;
 mod rules;
 #[cfg(test)]
@@ -19,6 +20,9 @@ pub(super) use conditions::{Condition, Sql, listed_kind};
 pub(super) use conditions::{FileType, Side};
 
 use super::{Kind, scope};
+use anyhow::Result;
+use folders::Folders;
+use rusqlite::Connection;
 use std::path::Path;
 
 /// What a file must be: every condition holds.
@@ -53,14 +57,26 @@ pub struct Query {
 }
 
 impl Query {
+    /// With no index at hand, so "in Downloads" is not read as a folder.
     pub fn parse(query: &str) -> Self {
-        Self::parse_at(query, super::opened::now())
+        Self::parse_at(query, super::opened::now(), &Folders::default())
     }
 
-    fn parse_at(query: &str, now: i64) -> Self {
+    /// With the folders in the index, looked up only for a query that may
+    /// name one.
+    pub fn parse_for(conn: &Connection, query: &str) -> Result<Self> {
+        let folders = if reader::may_name_a_folder(query) {
+            Folders::indexed(conn)?
+        } else {
+            Folders::default()
+        };
+        Ok(Self::parse_at(query, super::opened::now(), &folders))
+    }
+
+    fn parse_at(query: &str, now: i64, folders: &Folders) -> Self {
         let (text, kinds) = scope(query);
         let read = (kinds != [Kind::Code])
-            .then(|| reader::read(text, now))
+            .then(|| reader::read(text, now, folders))
             .flatten()
             .unwrap_or_else(|| reader::Read {
                 text: text.to_owned(),

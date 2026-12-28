@@ -2,6 +2,7 @@
 
 use super::conditions::{Condition, Side};
 use super::dates::{Period, age, ago, calendar, calendar_range, period};
+use super::folders::Folders;
 use super::vocabulary::{
     AND, BEFORE, BETWEEN, COMPARISONS, FROM, IN, LENGTHS, MODIFIED, MODIFIED_IN, Measure, SINCE,
     SIZES, TO, Units,
@@ -18,12 +19,13 @@ pub struct Phrase<'a> {
     /// The query is for audio or video.
     pub of_media: bool,
     pub now: i64,
+    pub folders: &'a Folders,
 }
 
 /// The conditions a phrase sets, if all of it is one the rule knows.
 type Rule = fn(&Phrase) -> Option<Vec<Condition>>;
 
-const RULES: &[Rule] = &[size, length, last_changed, dated, modified];
+const RULES: &[Rule] = &[size, length, last_changed, dated, modified, folder];
 
 pub fn conditions(phrase: &Phrase) -> Option<Vec<Condition>> {
     RULES.iter().find_map(|rule| rule(phrase))
@@ -101,6 +103,12 @@ fn modified(p: &Phrase) -> Option<Vec<Condition>> {
             .chain(before.map(Condition::Before))
             .collect(),
     )
+}
+
+/// "in Downloads"
+fn folder(p: &Phrase) -> Option<Vec<Condition>> {
+    let folders = p.folders.named(p.words.strip_prefix(&[IN])?);
+    (!folders.is_empty()).then(|| vec![Condition::In(folders)])
 }
 
 /// Which way `words` compare a `measure`, and what they compare it to.

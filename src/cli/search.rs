@@ -81,7 +81,7 @@ pub fn search(
     index::purge(&conn, &s.excludes)?;
     index::purge_types(&conn, &s.types)?;
     index::purge_other_models(&conn)?;
-    let query = index::Query::parse(query);
+    let query = index::Query::parse_for(&conn, query)?;
     if !query.taken.is_empty() {
         eprintln!("filters: {}", query.taken.join(", "));
     }
