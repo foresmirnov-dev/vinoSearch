@@ -68,7 +68,6 @@ fn wording_that_is_not_about_the_file_is_left_alone() {
         "how to compress a pdf",
         "how to upload files over 5 mb",
         "notes from last week's meeting",
-        "photos from 2019",
         "recipes under 30 minutes",
         "what changed yesterday",
         "meeting yesterday",
@@ -294,6 +293,167 @@ fn calendar_periods_start_at_or_before_today() {
 fn older_than_is_an_upper_bound() {
     let year_ago = Condition::Before(NOW - 365 * DAY_SECONDS);
     check("pdfs older than a year", "", &[pdf(), year_ago]);
+}
+
+/// The local year, month and day `at` is midnight of.
+fn midnight_of(at: i64) -> (i32, i32, i32) {
+    let t = dates::local(at);
+    assert_eq!((t.tm_hour, t.tm_min, t.tm_sec), (0, 0, 0));
+    (t.tm_year + 1900, t.tm_mon + 1, t.tm_mday)
+}
+
+/// The first of a month.
+type Month = (i32, i32);
+
+/// `q` searches for `text` in files modified from the first of `since` to
+/// before the first of `before`.
+fn dated_at(now: i64, q: &str, text: &str, since: Option<Month>, before: Option<Month>) {
+    let got = Query::parse_at(q, now);
+    let (mut from, mut to) = (None, None);
+    for c in &got.filter.0 {
+        match c {
+            Condition::Since(t) => from = Some(midnight_of(*t)),
+            Condition::Before(t) => to = Some(midnight_of(*t)),
+            Condition::Type(_) => {}
+            other => panic!("{q}: {other:?}"),
+        }
+    }
+    let first = |m: Option<Month>| m.map(|(year, month)| (year, month, 1));
+    assert_eq!(
+        (got.text.as_str(), from, to),
+        (text, first(since), first(before)),
+        "{q}"
+    );
+}
+
+fn dated(q: &str, text: &str, since: Option<Month>, before: Option<Month>) {
+    dated_at(NOW, q, text, since, before);
+}
+
+#[test]
+fn a_month_or_a_year_is_the_whole_of_it() {
+    let march = (Some((2024, 3)), Some((2024, 4)));
+    for q in [
+        "invoices from march 2024",
+        "invoices from Mar 2024",
+        "invoices from March, 2024",
+        "invoices modified in march 2024",
+    ] {
+        dated(q, "invoices", march.0, march.1);
+    }
+    dated("pdfs from march 2024 about tax", "tax", march.0, march.1);
+    dated("pdfs from 2024", "", Some((2024, 1)), Some((2025, 1)));
+    dated(
+        "notes from december 2025",
+        "notes",
+        Some((2025, 12)),
+        Some((2026, 1)),
+    );
+}
+
+#[test]
+fn since_has_no_end_and_before_has_no_start() {
+    dated("notes since march 2024", "notes", Some((2024, 3)), None);
+    dated("pdfs before 2023", "", None, Some((2023, 1)));
+    dated("pdfs modified before june 2023", "", None, Some((2023, 6)));
+}
+
+#[test]
+fn a_range_includes_both_its_ends() {
+    let spring = (Some((2023, 3)), Some((2023, 7)));
+    dated(
+        "notes between march and june 2023",
+        "notes",
+        spring.0,
+        spring.1,
+    );
+    dated("notes from march to june 2023", "notes", spring.0, spring.1);
+    for q in [
+        "pdfs between march 2019 and june 2021",
+        "pdfs modified between march 2019 and june 2021",
+    ] {
+        dated(q, "", Some((2019, 3)), Some((2021, 7)));
+    }
+    dated(
+        "pdfs from 2019 to 2021",
+        "",
+        Some((2019, 1)),
+        Some((2022, 1)),
+    );
+}
+
+#[test]
+fn a_range_takes_a_missing_year_from_its_other_end() {
+    let winter = (Some((2022, 11)), Some((2023, 2)));
+    for q in [
+        "notes between november and january 2023",
+        "notes between november 2022 and january",
+    ] {
+        dated(q, "notes", winter.0, winter.1);
+    }
+}
+
+#[test]
+fn a_month_with_no_year_is_the_latest_one_to_have_started() {
+    const MID_FEBRUARY: i64 = NOW + 50 * DAY_SECONDS;
+    let q = "notes from december";
+    dated(q, "notes", Some((2026, 12)), Some((2027, 1)));
+    dated_at(MID_FEBRUARY, q, "notes", Some((2026, 12)), Some((2027, 1)));
+    dated("notes since march", "notes", Some((2026, 3)), None);
+    dated_at(
+        MID_FEBRUARY,
+        "notes since march",
+        "notes",
+        Some((2026, 3)),
+        None,
+    );
+    dated_at(
+        MID_FEBRUARY,
+        "notes between january and march",
+        "notes",
+        Some((2027, 1)),
+        Some((2027, 4)),
+    );
+}
+
+#[test]
+fn a_year_or_month_without_its_preposition_is_not_a_filter() {
+    for q in [
+        "revenue in 2024",
+        "tickets for 2000 people",
+        "taxes 2024",
+        "rules changed 2024",
+        "march 2024",
+        "steps we may take",
+        "letters from jan",
+    ] {
+        searched_as_typed(q);
+    }
+}
+
+#[test]
+fn a_year_no_file_could_be_from_is_not_a_filter() {
+    for q in [
+        "cars before 1950",
+        "targets from 2030",
+        "roadmap between 2024 and 2030",
+        "scores from 20245",
+        "notes between 2021 and 2019",
+    ] {
+        searched_as_typed(q);
+    }
+}
+
+#[test]
+fn a_date_that_goes_on_is_not_cut_short() {
+    for q in [
+        "pdfs from 2022 or 2023",
+        "pdfs from march 5",
+        "pdfs from march 5 2024",
+        "pdfs not from march",
+    ] {
+        searched_as_typed(q);
+    }
 }
 
 #[test]

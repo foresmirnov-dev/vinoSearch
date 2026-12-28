@@ -1,13 +1,15 @@
 //! Reading a phrase as conditions: one rule for each thing a filter is about.
 
 use super::conditions::{Condition, Side};
-use super::dates::{Period, age, ago, period};
+use super::dates::{Period, age, ago, calendar, calendar_range, period};
 use super::vocabulary::{
-    COMPARISONS, FROM, LENGTHS, MODIFIED, MODIFIED_IN, Measure, SINCE, SIZES, Units,
+    AND, BEFORE, BETWEEN, COMPARISONS, FROM, IN, LENGTHS, MODIFIED, MODIFIED_IN, Measure, SINCE,
+    SIZES, TO, Units,
 };
 
-/// Words in the longest phrase a rule reads: "modified in the last 3 weeks".
-pub const LONGEST: usize = 6;
+/// Words in the longest phrase a rule reads: "modified between
+/// march 2019 and june 2021".
+pub const LONGEST: usize = 7;
 pub const SHORTEST: usize = 2;
 
 /// Words that may be a filter, in lowercase.
@@ -21,7 +23,7 @@ pub struct Phrase<'a> {
 /// The conditions a phrase sets, if all of it is one the rule knows.
 type Rule = fn(&Phrase) -> Option<Vec<Condition>>;
 
-const RULES: &[Rule] = &[size, length, last_changed, modified];
+const RULES: &[Rule] = &[size, length, last_changed, dated, modified];
 
 pub fn conditions(phrase: &Phrase) -> Option<Vec<Condition>> {
     RULES.iter().find_map(|rule| rule(phrase))
@@ -48,6 +50,34 @@ fn last_changed(p: &Phrase) -> Option<Vec<Condition>> {
         Side::Over => Condition::Before(at),
         Side::Under => Condition::Since(at),
     }])
+}
+
+/// "from march 2024", "since march", "before 2023", "between march and june
+/// 2023", "modified in 2024". "In 2024" alone is about the content, as in
+/// "revenue in 2024" (pinned by
+/// `index::filter::tests::a_year_or_month_without_its_preposition_is_not_a_filter`).
+fn dated(p: &Phrase) -> Option<Vec<Condition>> {
+    let (first, rest) = p.words.split_first()?;
+    let modified = MODIFIED.contains(first);
+    let (preposition, when) = if modified {
+        rest.split_first()?
+    } else {
+        (first, rest)
+    };
+    let range = |joined_by| {
+        let at = when.iter().position(|w| *w == joined_by)?;
+        calendar_range(&when[..at], &when[at + 1..], p.now)
+    };
+    let within =
+        |t: std::ops::Range<i64>| vec![Condition::Since(t.start), Condition::Before(t.end)];
+    match *preposition {
+        FROM => calendar(when, p.now).or_else(|| range(TO)).map(within),
+        BETWEEN => range(AND).map(within),
+        IN if modified => calendar(when, p.now).map(within),
+        SINCE => Some(vec![Condition::Since(calendar(when, p.now)?.start)]),
+        BEFORE => Some(vec![Condition::Before(calendar(when, p.now)?.start)]),
+        _ => None,
+    }
 }
 
 /// "from last week", "since yesterday", "modified in the last 3 days"
