@@ -18,7 +18,7 @@ use crate::service::worker::{self, Job, Options, Request, Status};
 use anyhow::{Context, Result, bail};
 use futures_channel::oneshot;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -1267,15 +1267,30 @@ fn disk_bytes(path: &Path) -> u64 {
 /// below the best of the others, results::far_below), then code (only on its own,
 /// for `code:`). Near-duplicate images are one result.
 pub(crate) fn per_file(hits: Vec<Hit>, floors: Floors) -> Vec<Hit> {
-    let mut seen = HashSet::new();
-    let mut groups: [Vec<Hit>; 6] = Default::default();
+    let mut best_by_path: HashMap<String, usize> = HashMap::new();
+    let mut kept_hits: Vec<Hit> = Vec::new();
     for h in hits {
-        if h.score < floors.of(&h) || !seen.insert(h.path.clone()) {
+        if h.score < floors.of(&h) {
             continue;
         }
-        groups[group(h.kind)].push(h);
+        if let Some(&idx) = best_by_path.get(&h.path) {
+            if h.score > kept_hits[idx].score {
+                kept_hits[idx] = h;
+            }
+        } else {
+            best_by_path.insert(h.path.clone(), kept_hits.len());
+            kept_hits.push(h);
+        }
     }
-    // Before the cut, so a burst folded into one leaves room for others.
+    let mut groups: [Vec<Hit>; 6] = Default::default();
+    for h in kept_hits {
+        groups[result_group(&h)].push(h);
+    }
+    // Before the cut, so higher-scoring visual matches beat lower OCR hits
+    // that arrived earlier from Kind::Document, and a burst folds cleanly.
+    for group in &mut groups {
+        group.sort_by(|a, b| b.score.total_cmp(&a.score));
+    }
     groups[IMAGES] = crate::search::dupes::collapse(std::mem::take(&mut groups[IMAGES]));
     for group in &mut groups {
         group.truncate(RESULTS);
@@ -1286,6 +1301,15 @@ pub(crate) fn per_file(hits: Vec<Hit>, floors: Floors) -> Vec<Hit> {
 }
 
 const IMAGES: usize = 4;
+
+/// Where a hit is listed: OCR text read from an image belongs with images,
+/// not documents, so it shares the Images cap and duplicate collapsing.
+fn result_group(hit: &Hit) -> usize {
+    if hit.kind == Kind::Document && !crate::extract::is_document(Path::new(&hit.path)) {
+        return IMAGES;
+    }
+    group(hit.kind)
+}
 
 /// Where a kind's results are listed: text, documents, sessions, media, images, code.
 fn group(kind: Kind) -> usize {
@@ -1732,6 +1756,38 @@ mod tests {
 
     fn paths(hits: Vec<Hit>) -> Vec<String> {
         per_file(hits, FLOORS).into_iter().map(|h| h.path).collect()
+    }
+
+    #[test]
+    fn ocr_hits_from_images_are_grouped_with_images() {
+        let ocr = hit(Kind::Document, 0.72, "/photos/sign.jpg");
+        let pdf = hit(Kind::Document, 0.71, "/docs/report.pdf");
+        assert_eq!(result_group(&ocr), IMAGES);
+        assert_eq!(result_group(&pdf), 1);
+    }
+
+    #[test]
+    fn stronger_image_hit_outranks_weaker_ocr_hit_in_same_group() {
+        let hits = vec![
+            hit(Kind::Document, 0.69, "/photos/ocr_weak.jpg"),
+            hit(Kind::Image, 0.72, "/photos/visual_strong.jpg"),
+        ];
+        assert_eq!(
+            paths(hits),
+            ["/photos/visual_strong.jpg", "/photos/ocr_weak.jpg"]
+        );
+    }
+
+    #[test]
+    fn per_file_keeps_stronger_visual_hit_over_weaker_ocr_hit_for_same_path() {
+        let hits = vec![
+            hit(Kind::Document, 0.69, "/photos/temple.jpg"),
+            hit(Kind::Image, 0.88, "/photos/temple.jpg"),
+        ];
+        let out = per_file(hits, FLOORS);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].kind, Kind::Image);
+        assert!((out[0].score - 0.88).abs() < 1e-6);
     }
 
     #[test]
