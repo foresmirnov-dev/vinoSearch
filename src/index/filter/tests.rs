@@ -8,7 +8,11 @@ const DAY_SECONDS: i64 = 24 * 3600;
 const OVER_5_MB: Condition = Condition::Size(Side::Over, 5_000_000);
 
 fn parse(q: &str) -> Query {
-    Query::parse_at(q, NOW)
+    parse_at(q, NOW)
+}
+
+fn parse_at(q: &str, now: i64) -> Query {
+    Query::parse_at(q, now, &Folders::default())
 }
 
 fn pdf() -> Condition {
@@ -308,7 +312,7 @@ type Month = (i32, i32);
 /// `q` searches for `text` in files modified from the first of `since` to
 /// before the first of `before`.
 fn dated_at(now: i64, q: &str, text: &str, since: Option<Month>, before: Option<Month>) {
-    let got = Query::parse_at(q, now);
+    let got = parse_at(q, now);
     let (mut from, mut to) = (None, None);
     for c in &got.filter.0 {
         match c {
@@ -456,6 +460,87 @@ fn a_date_that_goes_on_is_not_cut_short() {
     }
 }
 
+/// With the folders `Downloads`, `Tax 2026`, `work`, `rust` and two `notes`.
+fn in_folders(q: &str) -> (String, Vec<Condition>) {
+    let folders = [
+        "/h/Downloads",
+        "/h/Tax 2026",
+        "/h/work",
+        "/h/rust",
+        "/h/notes",
+        "/m/Notes",
+    ];
+    let got = Query::parse_at(q, NOW, &Folders::new(folders.map(Into::into)));
+    (got.text, got.filter.0)
+}
+
+fn under(paths: &[&str]) -> Condition {
+    Condition::In(paths.iter().map(Into::into).collect())
+}
+
+#[test]
+fn a_folder_is_named_at_the_end_or_among_other_filters() {
+    let downloads = under(&["/h/Downloads"]);
+    let last_week = Condition::Since(NOW - 7 * DAY_SECONDS);
+    for (q, text, conditions) in [
+        ("invoices in Downloads", "invoices", vec![downloads.clone()]),
+        ("invoices in downloads", "invoices", vec![downloads.clone()]),
+        (
+            "pdfs in Downloads over 5 mb",
+            "",
+            vec![pdf(), downloads.clone(), OVER_5_MB],
+        ),
+        (
+            "pdfs over 5 mb in Downloads",
+            "",
+            vec![pdf(), OVER_5_MB, downloads.clone()],
+        ),
+        (
+            "pdfs in Downloads about tax from last week",
+            "tax",
+            vec![pdf(), downloads, last_week],
+        ),
+        ("lease in tax 2026", "lease", vec![under(&["/h/Tax 2026"])]),
+    ] {
+        assert_eq!(in_folders(q), (text.to_owned(), conditions), "{q}");
+    }
+}
+
+#[test]
+fn folders_that_share_a_name_are_all_searched() {
+    let both = under(&["/h/notes", "/m/Notes"]);
+    assert_eq!(in_folders("lease in notes"), ("lease".into(), vec![both]));
+}
+
+#[test]
+fn in_before_anything_but_a_folder_is_not_a_filter() {
+    for q in [
+        "borrow checker in go",
+        "\"in Downloads\"",
+        "\"lease in Downloads\"",
+        "pdfs not in Downloads",
+        "how to sort a list in rust",
+        "Downloads",
+    ] {
+        assert_eq!(in_folders(q), (q.to_owned(), vec![]), "{q}");
+    }
+    searched_as_typed("invoices in Downloads");
+}
+
+#[test]
+fn a_folder_that_goes_on_is_not_a_folder() {
+    for q in ["pdfs in work order format", "pdfs in work or Downloads"] {
+        assert_eq!(in_folders(q), (q.to_owned(), vec![]), "{q}");
+    }
+}
+
+#[test]
+fn a_folder_holds_what_is_anywhere_in_it() {
+    let tax = under(&["/h/tax"]);
+    assert!(holds(&tax, "/h/tax/2024/a.pdf"));
+    assert!(!holds(&tax, "/h/tax-old/a.pdf"));
+}
+
 #[test]
 fn every_condition_is_decided_once() {
     let all = [
@@ -466,6 +551,7 @@ fn every_condition_is_decided_once() {
         Condition::Length(Side::Under, 60.0),
         Condition::Since(0),
         Condition::Before(0),
+        Condition::In(vec!["/h".into()]),
     ];
     for c in all.into_iter().flat_map(|c| [c.clone(), c.not()]) {
         let by_path = c.on_path(Path::new("/a.pdf")).is_some();

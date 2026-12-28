@@ -3,9 +3,10 @@
 
 use super::conditions::{Condition, FileType};
 use super::dates::ends_in_month;
+use super::folders::Folders;
 use super::rules::{self, Phrase};
 use super::vocabulary::{
-    ABOUT, AND, ANY_TYPE, EXCLUDING, JOINING_EXCLUSION, LISTING, NOT, OR, QUESTIONS, REVERSING,
+    ABOUT, AND, ANY_TYPE, EXCLUDING, IN, JOINING_EXCLUSION, LISTING, NOT, OR, QUESTIONS, REVERSING,
     SCREENSHOT, TYPES,
 };
 use std::ops::Range;
@@ -18,8 +19,12 @@ pub struct Read {
     pub taken: Vec<String>,
 }
 
+pub fn may_name_a_folder(text: &str) -> bool {
+    text.split_whitespace().any(|w| plain(w) == IN)
+}
+
 /// None when `text` has no filters.
-pub fn read(text: &str, now: i64) -> Option<Read> {
+pub fn read(text: &str, now: i64, folders: &Folders) -> Option<Read> {
     let typed: Vec<&str> = text.split_whitespace().collect();
     let lowercase: Vec<String> = typed.iter().map(|w| plain(w)).collect();
     let words: Vec<&str> = lowercase.iter().map(String::as_str).collect();
@@ -34,6 +39,7 @@ pub fn read(text: &str, now: i64) -> Option<Read> {
         words: &words,
         of_media: file_type.is_some_and(FileType::has_length),
         now,
+        folders,
     };
 
     let mut found = Vec::new();
@@ -124,6 +130,7 @@ struct Reader<'a> {
     left: Range<usize>,
     of_media: bool,
     now: i64,
+    folders: &'a Folders,
 }
 
 impl Reader<'_> {
@@ -162,14 +169,16 @@ impl Reader<'_> {
     }
 
     /// Whether the words after a phrase change what it means: "from 2022 or
-    /// 2023", "from march 5" (pinned by
-    /// `index::filter::tests::a_date_that_goes_on_is_not_cut_short`).
+    /// 2023", "from march 5", "in work order format" (pinned by
+    /// `index::filter::tests::a_date_that_goes_on_is_not_cut_short`,
+    /// `index::filter::tests::a_folder_that_goes_on_is_not_a_folder`).
     fn goes_on(&self, phrase: &Range<usize>) -> bool {
         let Some(next) = self.words[..self.left.end].get(phrase.end) else {
             return false;
         };
         let a_day = next.starts_with(|c: char| c.is_ascii_digit());
-        *next == OR || a_day && ends_in_month(&self.words[phrase.clone()])
+        let phrase = &self.words[phrase.clone()];
+        *next == OR || a_day && ends_in_month(phrase) || phrase[0] == IN && !ABOUT.contains(next)
     }
 
     fn phrase(&self, at: Range<usize>) -> Option<Found> {
@@ -177,6 +186,7 @@ impl Reader<'_> {
             words: &self.words[at.clone()],
             of_media: self.of_media,
             now: self.now,
+            folders: self.folders,
         })?;
         Some((at, conditions))
     }

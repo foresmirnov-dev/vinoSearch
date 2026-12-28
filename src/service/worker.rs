@@ -632,7 +632,7 @@ pub(crate) fn matches<E: Embed>(
     query: &str,
     k: usize,
 ) -> Result<Vec<Hit>> {
-    let query = index::Query::parse(query);
+    let query = index::Query::parse_for(conn, query)?;
     if query.lists_files() {
         return index::list(conn, &query.filter, k);
     }
@@ -656,13 +656,16 @@ pub(crate) fn matches<E: Embed>(
 
 /// The answer to a query of filters alone, which needs no model.
 fn listed(conn: &rusqlite::Connection, query: &str, k: usize) -> Option<Vec<Hit>> {
-    let parsed = index::Query::parse(query);
-    parsed.lists_files().then(|| {
-        index::list(conn, &parsed.filter, k).unwrap_or_else(|e| {
-            eprintln!("listing {query:?}: {e:#}");
-            Vec::new()
-        })
-    })
+    let failed = |e| {
+        eprintln!("listing {query:?}: {e:#}");
+        Vec::new()
+    };
+    match index::Query::parse_for(conn, query) {
+        Ok(parsed) => parsed
+            .lists_files()
+            .then(|| index::list(conn, &parsed.filter, k).unwrap_or_else(failed)),
+        Err(e) => Some(failed(e)),
+    }
 }
 
 /// Checks for a canceled reply again: loading the model takes seconds, and

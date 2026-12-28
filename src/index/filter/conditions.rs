@@ -4,7 +4,7 @@ use crate::config::VIDEO_EXTENSIONS;
 use crate::extract;
 use crate::index::{Kind, openable_kind};
 use rusqlite::types::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
@@ -37,6 +37,8 @@ pub enum Condition {
     /// Modified at this Unix time or later.
     Since(i64),
     Before(i64),
+    /// Anywhere in one of these folders.
+    In(Vec<PathBuf>),
     Not(Box<Condition>),
 }
 
@@ -61,7 +63,7 @@ impl Condition {
                 let Sql { clause, value } = inner.sql()?;
                 (format!("NOT ({clause})"), value)
             }
-            Self::Type(_) | Self::Screenshot | Self::Named(_) => return None,
+            Self::Type(_) | Self::Screenshot | Self::Named(_) | Self::In(_) => return None,
         };
         Some(Sql { clause, value })
     }
@@ -74,6 +76,7 @@ impl Condition {
                 let name = path.file_stem().unwrap_or_default().to_string_lossy();
                 Some(words_in(&name).iter().any(|w| same_noun(w, word)))
             }
+            Self::In(folders) => Some(folders.iter().any(|f| path.starts_with(f))),
             Self::Not(inner) => inner.on_path(path).map(|holds| !holds),
             Self::Size(..) | Self::Length(..) | Self::Since(_) | Self::Before(_) => None,
         }
