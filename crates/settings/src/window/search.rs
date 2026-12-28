@@ -27,9 +27,11 @@ use super::tilde;
 use vinosearch_shared::config::Formats;
 
 mod examples;
+mod past;
 mod source;
 mod thumbs;
 
+use past::Past;
 use source::{Ask, Found, Kind, Link, Source, TypedFilter};
 use thumbs::{Thumb, Thumbs};
 
@@ -37,6 +39,10 @@ const TITLE: &str = "vinoSearch";
 /// As KRunner's plugin and GNOME Shell's provider: fewer letters say too little.
 const MIN_QUERY_CHARS: usize = 3;
 const TYPING_PAUSE: f64 = 0.4;
+/// Results left on screen this long, in seconds, were searched for: what was
+/// typed on the way to them wasn't.
+const STANDS: f64 = 2.5;
+const PAST_ROW: f32 = 40.0;
 const TILE: f32 = 150.0;
 const TILE_LABEL: f32 = 24.0;
 const TILE_RADIUS: f32 = theme::shape::MEDIUM;
@@ -144,6 +150,9 @@ enum Act {
     Copy,
 }
 
+/// A query and the filters it was made with.
+type Made = (String, Filters);
+
 pub struct SearchWindow {
     query: String,
     searched: String,
@@ -154,6 +163,11 @@ pub struct SearchWindow {
     results: Vec<Found>,
     /// Those read from the query, unlike `filters`.
     typed_filters: Vec<TypedFilter>,
+    /// The search on screen and since when, until it is remembered.
+    standing: Option<(Made, f64)>,
+    remembered: Option<Made>,
+    past: Vec<Past>,
+    all_past: bool,
     error: Option<String>,
     filters: Filters,
     selected: Option<String>,
@@ -187,6 +201,10 @@ impl SearchWindow {
             searching: false,
             results: Vec::new(),
             typed_filters: Vec::new(),
+            standing: None,
+            remembered: None,
+            past: Vec::new(),
+            all_past: false,
             error: None,
             filters: Filters::default(),
             selected: None,
@@ -232,7 +250,65 @@ impl SearchWindow {
         self.selected = None;
     }
 
+    fn made(&self) -> Made {
+        (self.searched.clone(), self.filters.clone())
+    }
+
+    fn remember(&mut self) {
+        let made = self.made();
+        if self.remembered.as_ref() != Some(&made) {
+            self.link
+                .send(Ask::Remember(made.0.clone(), made.1.to_text()));
+            self.remembered = Some(made);
+        }
+    }
+
+    /// Search as you type has no submit, so a search counts once its results
+    /// have stood a while, or one is acted on (pinned by
+    /// `window::search::ui_tests::a_search_is_remembered_once_it_stands_or_is_used`).
+    fn remember_once_it_stands(&mut self, ctx: &egui::Context) {
+        let settled = !self.searching
+            && !self.results.is_empty()
+            && self.query.trim() == self.searched
+            && self.remembered.as_ref() != Some(&self.made());
+        if !settled {
+            self.standing = None;
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        let made = self.made();
+        let since = match &self.standing {
+            Some((standing, since)) if *standing == made => *since,
+            _ => {
+                self.standing = Some((made, now));
+                now
+            }
+        };
+        let left = STANDS - (now - since);
+        if left > 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+        } else {
+            self.remember();
+        }
+    }
+
+    fn is_saved(&self) -> bool {
+        self.past
+            .iter()
+            .any(|s| s.saved && s.query == self.searched && s.filters == self.filters)
+    }
+
+    fn save_or_unsave(&mut self) {
+        let (query, filters) = self.made();
+        self.link.send(if self.is_saved() {
+            Ask::Unsave(query)
+        } else {
+            Ask::Save(query, filters.to_text())
+        });
+    }
+
     fn act(&mut self, act: Act, f: &Found) {
+        self.remember();
         self.link.send(match act {
             Act::Open if f.timed() => Ask::Play(f.path.clone(), f.at),
             Act::Open => Ask::Open(f.path.clone(), f.at),
@@ -257,14 +333,18 @@ impl SearchWindow {
     }
 
     fn take_answers(&mut self) {
-        let (results, refused, done) = {
+        let (results, past, refused, done) = {
             let mut shared = self.link.shared.lock().unwrap_or_else(|e| e.into_inner());
             (
                 shared.results.take(),
+                shared.past.take(),
                 shared.refused.take(),
                 shared.done.take(),
             )
         };
+        if let Some(past) = past {
+            self.past = past;
+        }
         if let Some((n, answer)) = results
             && n == self.asked
         {
@@ -312,6 +392,7 @@ impl SearchWindow {
         self.take_answers();
         ctx.accesskit_node_builder(egui::accesskit_root_id(), |node| node.set_label(TITLE));
         self.search_once_typing_pauses(ctx);
+        self.remember_once_it_stands(ctx);
         self.shortcuts(ctx);
 
         let p = theme::palette(ctx);
@@ -339,6 +420,7 @@ impl SearchWindow {
 
     fn catch_up_on_focus(&mut self, ctx: &egui::Context) {
         self.formats = super::saved_formats();
+        self.link.send(Ask::Past);
         let look = super::saved_look();
         theme::use_system_colours(ctx, look.system_colors);
         theme::follow_desktop(ctx);
@@ -365,7 +447,7 @@ impl SearchWindow {
         }
     }
 
-    /// Ctrl+F or Ctrl+L goes back to the search field. Ctrl+C copies the
+    /// Ctrl+F or Ctrl+L goes back to the search field. Ctrl+D saves the search. Ctrl+C copies the
     /// selected file while it, or nothing, has focus: not from the field
     /// (pinned by `window::search::ui_tests::the_keyboard_reaches_the_results_and_opens_one`).
     fn shortcuts(&mut self, ctx: &egui::Context) {
@@ -385,6 +467,10 @@ impl SearchWindow {
         }
         if find {
             self.focus_query = true;
+        }
+        if !self.searched.is_empty() && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::D))
+        {
+            self.save_or_unsave();
         }
         if copy
             && let Some(f) = self.selected().cloned()
@@ -463,7 +549,8 @@ impl SearchWindow {
             }
             field.request_focus();
         }
-        if field.has_focus() && ui.input(|i| i.key_pressed(Key::ArrowDown)) {
+        let up_to_the_past = self.query.is_empty() && ui.input(|i| i.key_pressed(Key::ArrowUp));
+        if field.has_focus() && (up_to_the_past || ui.input(|i| i.key_pressed(Key::ArrowDown))) {
             self.focus_first = true;
         }
         if self.searching {
@@ -587,6 +674,8 @@ impl SearchWindow {
         for f in &self.results {
             *extensions.entry(f.extension()).or_default() += 1;
         }
+        let saved = (!self.searched.is_empty()).then(|| self.is_saved());
+        let mut save = false;
         let filters = &mut self.filters;
         let wrap_at = ui.max_rect().right();
         ui.horizontal_wrapped(|ui| {
@@ -646,7 +735,19 @@ impl SearchWindow {
             {
                 *filters = Filters::default();
             }
+            if let Some(saved) = saved {
+                let (text, hint) = if saved {
+                    ("Saved", "Remove from saved searches (Ctrl+D)")
+                } else {
+                    ("Save search", "Keep this search and its filters (Ctrl+D)")
+                };
+                let button = Button::ghost(text).icon(Icon::Pin).small();
+                save = ui.add(button).on_hover_text(hint).clicked();
+            }
         });
+        if save {
+            self.save_or_unsave();
+        }
     }
 
     fn results(&mut self, ui: &mut egui::Ui, shown: &[Found]) {
@@ -688,6 +789,7 @@ impl SearchWindow {
             let label = ui.add(egui::Label::new(status).wrap());
             a11y::live(&label);
             if self.searched.is_empty() && self.query.trim().is_empty() {
+                self.past_searches(ui);
                 self.examples(ui);
             }
             return;
@@ -756,6 +858,119 @@ impl SearchWindow {
             } else {
                 self.search();
             }
+        }
+    }
+
+    fn past_searches(&mut self, ui: &mut egui::Ui) {
+        if self.past.is_empty() {
+            return;
+        }
+        let past = self.past.clone();
+        let (saved, recent): (Vec<_>, Vec<_>) = past.iter().partition(|s| s.saved);
+        let listed = if self.all_past {
+            recent.len()
+        } else {
+            past::FEW
+        };
+        ui.set_max_width(ui.available_width().min(760.0));
+        for (title, searches) in [
+            ("Saved searches", &saved[..]),
+            ("Recent searches", &recent[..recent.len().min(listed)]),
+        ] {
+            if searches.is_empty() {
+                continue;
+            }
+            ui.add_space(6.0);
+            heading(ui, title, title, "");
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for search in searches {
+                    self.past_row(ui, search);
+                }
+            });
+        }
+        if recent.len() > listed {
+            ui.add_space(6.0);
+            let more = Button::ghost(format!("Show {} more", recent.len() - listed));
+            if ui.add(more.small()).clicked() {
+                self.all_past = true;
+            }
+        }
+        ui.add_space(10.0);
+        heading(ui, "Try a search", "Try a search", "");
+    }
+
+    /// Enter runs it, Ctrl+D saves it or undoes that, and Shift+Delete removes it.
+    fn past_row(&mut self, ui: &mut egui::Ui, s: &Past) {
+        let p = theme::palette(ui.ctx());
+        let bg = ui.painter().add(egui::Shape::Noop);
+        let size = egui::vec2(ui.available_width(), PAST_ROW);
+        let (rect, row) = ui.allocate_exact_size(size, Sense::click());
+        let summary = s.filters.summary();
+        let name = if summary.is_empty() {
+            s.query.clone()
+        } else {
+            format!("{}, {summary}", s.query)
+        };
+        row.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, &name));
+        if std::mem::take(&mut self.focus_first) {
+            row.request_focus();
+        }
+        widgets::paint_list_row(ui, bg, rect, &row, false);
+
+        let (mut keep, mut forget) = (false, false);
+        let inside = egui::UiBuilder::new()
+            .max_rect(rect.shrink2(egui::vec2(10.0, 0.0)))
+            .layout(Layout::right_to_left(Align::Center));
+        ui.scope_builder(inside, |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let small = |ui: &mut egui::Ui, icon, name: String| {
+                let (ghost, size) = (widgets::ButtonKind::Ghost, widgets::ButtonSize::Small);
+                widgets::icon_button_sized(ui, ghost, size, icon, &name).clicked()
+            };
+            forget = small(ui, Icon::Close, format!("Remove {}", s.query));
+            if !s.saved {
+                keep = small(ui, Icon::Pin, format!("Save {}", s.query));
+            }
+            if !summary.is_empty() {
+                let text = RichText::new(&summary).size(12.5).color(p.muted);
+                let half = ui.available_width() / 2.0;
+                let label = egui::Label::new(text).truncate().selectable(false);
+                let shown = ui.scope(|ui| {
+                    ui.set_max_width(half);
+                    ui.add(label)
+                });
+                a11y::decorative(ui, shown.inner.id);
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let icon = if s.saved { Icon::Pin } else { Icon::Clock };
+                icons::icon(ui, icon, 16.0, p.muted);
+                let label = egui::Label::new(&s.query).truncate().selectable(false);
+                let label = ui.add(label);
+                a11y::decorative(ui, label.id);
+            });
+        });
+        if row.has_focus() {
+            ui.input_mut(|i| {
+                keep |= i.consume_key(Modifiers::COMMAND, Key::D);
+                forget |= i.consume_key(Modifiers::SHIFT, Key::Delete);
+            });
+        }
+
+        if forget {
+            self.link.send(Ask::Forget(s.query.clone()));
+        } else if keep {
+            self.link.send(if s.saved {
+                Ask::Unsave(s.query.clone())
+            } else {
+                Ask::Save(s.query.clone(), s.filters.to_text())
+            });
+        } else if row.clicked() {
+            self.query = s.query.clone();
+            self.filters = s.filters.clone();
+            self.search();
+            self.focus_query = true;
         }
     }
 
@@ -1179,9 +1394,13 @@ fn type_name(extension: &str) -> String {
 }
 
 fn section(ui: &mut egui::Ui, title: &str, n: usize) {
-    let p = theme::palette(ui.ctx());
     ui.add_space(8.0);
-    let name = format!("{title} ({n})");
+    heading(ui, title, &format!("{title} ({n})"), &n.to_string());
+}
+
+/// A heading with `count` after it, said as `name`.
+fn heading(ui: &mut egui::Ui, title: &str, name: &str, count: &str) {
+    let p = theme::palette(ui.ctx());
     let shown = ui
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -1193,11 +1412,11 @@ fn section(ui: &mut egui::Ui, title: &str, n: usize) {
                     .color(p.muted),
             );
             a11y::decorative(ui, caps.id);
-            let count = ui.label(RichText::new(n.to_string()).size(12.0).color(p.muted));
+            let count = ui.label(RichText::new(count).size(12.0).color(p.muted));
             a11y::decorative(ui, count.id);
         })
         .response;
-    a11y::heading(&shown, &name, 2);
+    a11y::heading(&shown, name, 2);
     ui.add_space(6.0);
 }
 
