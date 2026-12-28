@@ -4,10 +4,10 @@
 use super::conditions::{Condition, FileType};
 use super::dates::ends_in_month;
 use super::folders::Folders;
-use super::rules::{self, Phrase};
+use super::rules::{self, Phrase, Rule};
 use super::vocabulary::{
-    ABOUT, AND, ANY_TYPE, EXCLUDING, IN, JOINING_EXCLUSION, LISTING, NOT, OR, QUESTIONS, REVERSING,
-    SCREENSHOT, TYPES,
+    ABOUT, AND, ANY_TYPE, EXCLUDING, IN, JOINING_EXCLUSION, LISTING, NOT, OR, PIECES_OF_CODE,
+    QUESTIONS, REVERSING, SCREENSHOT, TYPES,
 };
 use std::ops::Range;
 
@@ -40,6 +40,7 @@ pub fn read(text: &str, now: i64, folders: &Folders) -> Option<Read> {
         of_media: file_type.is_some_and(FileType::has_length),
         now,
         folders,
+        rules: rules::FOR_FILES,
     };
 
     let mut found = Vec::new();
@@ -75,6 +76,43 @@ pub fn read(text: &str, now: i64, folders: &Folders) -> Option<Read> {
     }
     let mut read = Read {
         text: typed[reader.left].join(" "),
+        ..Read::default()
+    };
+    for (words, conditions) in found {
+        read.taken.push(typed[words].join(" "));
+        read.conditions.extend(conditions);
+    }
+    Some(read)
+}
+
+/// As `read`, for the query after `code:`. The type is code, so none is
+/// looked for, and nothing can be left out.
+pub fn read_code(text: &str, now: i64, folders: &Folders) -> Option<Read> {
+    let typed: Vec<&str> = text.split_whitespace().collect();
+    let lowercase: Vec<String> = typed.iter().map(|w| plain(w)).collect();
+    let words: Vec<&str> = lowercase.iter().map(String::as_str).collect();
+    let mut reader = Reader {
+        left: 0..words.len(),
+        typed: &typed,
+        words: &words,
+        of_media: false,
+        now,
+        folders,
+        rules: if QUESTIONS.contains(words.first()?) {
+            rules::FOR_A_QUESTION_ABOUT_CODE
+        } else {
+            rules::FOR_CODE
+        },
+    };
+    let mut found: Vec<Found> = std::iter::from_fn(|| reader.take_last()).collect();
+    found.extend(reader.take_leading_language());
+    if found.is_empty() {
+        return None;
+    }
+    found.reverse();
+    let mut read = Read {
+        text: typed[reader.left].join(" "),
+        conditions: vec![Condition::Type(FileType::Code)],
         ..Read::default()
     };
     for (words, conditions) in found {
@@ -131,6 +169,7 @@ struct Reader<'a> {
     of_media: bool,
     now: i64,
     folders: &'a Folders,
+    rules: &'static [Rule],
 }
 
 impl Reader<'_> {
@@ -182,13 +221,26 @@ impl Reader<'_> {
     }
 
     fn phrase(&self, at: Range<usize>) -> Option<Found> {
-        let conditions = rules::conditions(&Phrase {
+        let phrase = Phrase {
             words: &self.words[at.clone()],
             of_media: self.of_media,
             now: self.now,
             folders: self.folders,
-        })?;
+        };
+        let conditions = self.rules.iter().find_map(|rule| rule(&phrase))?;
         Some((at, conditions))
+    }
+
+    /// "python" of "python function to retry". The rest still says what to
+    /// look for.
+    fn take_leading_language(&mut self) -> Option<Found> {
+        let [name, piece, ..] = &self.words[self.left.clone()] else {
+            return None;
+        };
+        let language = rules::written_in(name).filter(|_| PIECES_OF_CODE.contains(piece))?;
+        let at = self.left.start;
+        self.left.start += 1;
+        Some((at..at + 1, vec![language]))
     }
 
     /// What the words left close by leaving out. Only single words, as "a",

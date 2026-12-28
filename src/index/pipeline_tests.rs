@@ -346,6 +346,28 @@ fn code_is_indexed_apart_and_found_only_with_the_code_prefix() {
 }
 
 #[test]
+fn a_filtered_code_query_finds_code_and_nothing_else() {
+    let t = Tree::new("code-filter");
+    t.write("retry.py", "def retry(): pass\n");
+    t.write("retry.rs", "fn retry() {}\n");
+    t.write("retry.md", "when to retry\n");
+    let mut conn = t.db();
+    check(&mut conn, &mut FakeEmbed::default(), &t, &code_on());
+    let listed = |q: &str| -> Vec<String> {
+        let query = Query::parse_for(&conn, q).unwrap();
+        assert!(query.lists_files(), "{q}");
+        let hits = list(&conn, &query.filter, 10).unwrap();
+        let names = hits.iter().map(|h| Path::new(&h.path).file_name().unwrap());
+        let mut names: Vec<_> = names.map(|n| n.to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(listed("code: in python"), ["retry.py"]);
+    assert_eq!(listed("code: from today"), ["retry.py", "retry.rs"]);
+    assert_eq!(listed("files from today"), ["retry.md"]);
+}
+
+#[test]
 fn unwanted_code_is_read_once_and_kept_as_a_row_with_no_chunks() {
     let (_t, conn, _, st) = a_checked_repo("code-unwanted");
     assert_eq!(st.files_seen, 4);

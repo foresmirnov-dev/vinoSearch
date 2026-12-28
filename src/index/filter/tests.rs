@@ -220,12 +220,104 @@ fn a_filter_after_a_quoted_part_still_counts() {
     assert_eq!(got.filter.0, [OVER_5_MB]);
 }
 
-#[test]
-fn code_queries_are_not_parsed() {
-    let got = parse("code: files over 5 mb");
-    assert_eq!(got.text, "files over 5 mb");
+/// The query after `code:`, what is searched for, and its filters besides
+/// being code.
+fn check_code(q: &str, text: &str, conditions: &[Condition]) {
+    let got = Query::parse_at(
+        &format!("code: {q}"),
+        NOW,
+        &Folders::new(["/h/backend".into(), "/h/rust".into()]),
+    );
     assert_eq!(got.kinds, [Kind::Code]);
-    assert!(got.filter.is_empty());
+    let mut expected = conditions.to_vec();
+    if !expected.is_empty() {
+        expected.insert(0, Condition::Type(FileType::Code));
+    }
+    assert_eq!((got.text.as_str(), got.filter.0), (text, expected), "{q}");
+}
+
+const PYTHON: Condition = Condition::Language(&["py", "pyi"]);
+const RUST: Condition = Condition::Language(&["rs"]);
+
+#[test]
+fn code_can_be_in_a_language() {
+    check_code("retry a download in python", "retry a download", &[PYTHON]);
+    check_code("retry written in Python", "retry", &[PYTHON]);
+    check_code("how do I retry in python?", "how do I retry", &[PYTHON]);
+    check_code("python function to retry", "function to retry", &[PYTHON]);
+    check_code("in python", "", &[PYTHON]);
+    let c = Condition::Language(&["c", "h"]);
+    check_code("parse ini in c", "parse ini", std::slice::from_ref(&c));
+    check_code("c function to parse ini", "function to parse ini", &[c]);
+}
+
+#[test]
+fn code_can_be_filtered_by_date_and_folder() {
+    let last_week = Condition::Since(NOW - 7 * DAY_SECONDS);
+    let backend = under(&["/h/backend"]);
+    check_code(
+        "parse config from last week",
+        "parse config",
+        std::slice::from_ref(&last_week),
+    );
+    check_code("retry in backend", "retry", std::slice::from_ref(&backend));
+    check_code(
+        "retry in rust in backend from last week",
+        "retry",
+        &[RUST, backend, last_week],
+    );
+}
+
+#[test]
+fn a_language_goes_before_a_folder_of_its_name() {
+    check_code("retry in rust", "retry", &[RUST]);
+}
+
+#[test]
+fn what_code_does_is_not_a_filter() {
+    for q in [
+        "files over 5 mb",
+        "reject uploads over 5 mb",
+        "delete rows older than 30 days",
+        "how to list files from last week",
+        "images not screenshots",
+    ] {
+        check_code(q, q, &[]);
+    }
+}
+
+#[test]
+fn a_language_name_used_as_a_word_is_not_a_filter() {
+    for q in [
+        "go to definition",
+        "r squared",
+        "swift bank transfer",
+        "retry python",
+        "retry not in python",
+        "\"in python\"",
+        "in python or rust",
+    ] {
+        check_code(q, q, &[]);
+    }
+}
+
+#[test]
+fn a_language_is_only_a_filter_for_code() {
+    searched_as_typed("retry a download in python");
+}
+
+#[test]
+fn every_extension_of_code_is_in_a_language() {
+    use crate::index::code::EXTENSIONS;
+    const BUILD_FILES: &[&str] = &["cmake", "mk"];
+    let named = vocabulary::LANGUAGES.iter().flat_map(|l| l.extensions);
+    let named: Vec<&str> = named.copied().collect();
+    for e in EXTENSIONS.iter().filter(|e| !BUILD_FILES.contains(e)) {
+        assert!(named.contains(e), "{e} is in no language");
+    }
+    for e in named {
+        assert!(EXTENSIONS.contains(&e), "{e} is not indexed as code");
+    }
 }
 
 #[test]
@@ -551,6 +643,7 @@ fn every_condition_is_decided_once() {
         Condition::Length(Side::Under, 60.0),
         Condition::Since(0),
         Condition::Before(0),
+        PYTHON,
         Condition::In(vec!["/h".into()]),
     ];
     for c in all.into_iter().flat_map(|c| [c.clone(), c.not()]) {

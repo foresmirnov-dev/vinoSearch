@@ -143,6 +143,83 @@ pub const AGES: Units = &[
     (&["year", "years"], 365.0 * DAY),
 ];
 
+pub struct Language {
+    pub names: &'static [&'static str],
+    pub extensions: &'static [&'static str],
+}
+
+const fn language(names: &'static [&'static str], extensions: &'static [&'static str]) -> Language {
+    Language { names, extensions }
+}
+
+/// A `.h` is both C and C++.
+pub const LANGUAGES: &[Language] = &[
+    language(&["rust"], &["rs"]),
+    language(&["python"], &["py", "pyi"]),
+    language(&["javascript", "js"], &["js", "mjs", "cjs", "jsx"]),
+    language(&["typescript", "ts"], &["ts", "mts", "cts", "tsx"]),
+    language(&["vue"], &["vue"]),
+    language(&["svelte"], &["svelte"]),
+    language(&["go", "golang"], &["go"]),
+    language(&["c"], &["c", "h"]),
+    language(
+        &["c++", "cpp"],
+        &["cc", "cpp", "cxx", "h", "hh", "hpp", "hxx"],
+    ),
+    language(&["objective-c", "objc"], &["m", "mm", "h"]),
+    language(&["c#", "csharp"], &["cs"]),
+    language(&["f#", "fsharp"], &["fs"]),
+    language(&["java"], &["java"]),
+    language(&["kotlin"], &["kt", "kts"]),
+    language(&["scala"], &["scala"]),
+    language(&["swift"], &["swift"]),
+    language(&["dart"], &["dart"]),
+    language(&["ruby"], &["rb"]),
+    language(&["php"], &["php"]),
+    language(&["perl"], &["pl", "pm"]),
+    language(&["lua"], &["lua"]),
+    language(&["zig"], &["zig"]),
+    language(&["nix"], &["nix"]),
+    language(&["elixir"], &["ex", "exs"]),
+    language(&["erlang"], &["erl"]),
+    language(&["haskell"], &["hs"]),
+    language(&["ocaml"], &["ml", "mli"]),
+    language(&["clojure"], &["clj"]),
+    language(&["r"], &["r"]),
+    language(&["julia"], &["jl"]),
+    language(&["shell"], &["sh", "bash", "zsh", "fish"]),
+    language(&["bash"], &["sh", "bash"]),
+    language(&["zsh"], &["zsh"]),
+    language(&["fish"], &["fish"]),
+    language(&["powershell"], &["ps1"]),
+    language(&["css"], &["css", "scss", "sass", "less"]),
+    language(&["scss", "sass"], &["scss", "sass"]),
+    language(&["sql"], &["sql"]),
+    language(&["qml"], &["qml"]),
+    language(&["gdscript"], &["gd"]),
+    language(&["glsl"], &["glsl"]),
+    language(&["wgsl"], &["wgsl"]),
+    language(&["protobuf"], &["proto"]),
+];
+pub const WRITTEN: &str = "written";
+/// After a language that starts a query: "python function to retry".
+pub const PIECES_OF_CODE: &[&str] = &[
+    "function",
+    "functions",
+    "method",
+    "methods",
+    "class",
+    "classes",
+    "module",
+    "modules",
+    "script",
+    "scripts",
+    "query",
+    "queries",
+    "program",
+    "code",
+];
+
 pub struct MonthWords {
     pub name: &'static str,
     /// Counted only with a year: "letters from jan" may be from a person.

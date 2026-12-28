@@ -75,7 +75,7 @@ impl Among {
     }
 }
 
-/// Newest first. Never code, which only a `code:` query finds.
+/// Newest first. Code only for a `code:` query, which finds nothing else.
 fn files(conn: &Connection, filter: &Filter) -> Result<Vec<File>> {
     let mut sql = "SELECT f.id, f.path, f.sha256 FROM files f WHERE TRUE".to_owned();
     let mut values = Vec::new();
@@ -97,7 +97,7 @@ fn files(conn: &Connection, filter: &Filter) -> Result<Vec<File>> {
     for file in rows {
         let file = file?;
         let path = Path::new(&file.path);
-        if listed_kind(path) != Kind::Code && filter.takes(path) {
+        if (listed_kind(path) == Kind::Code) == filter.is_for_code() && filter.takes(path) {
             out.push(file);
         }
     }
