@@ -47,7 +47,7 @@ Because GNOME Shell ignores `~/.local/share` for search providers, `vinosearch i
 
 ## `dev.vinosearch.Control1`
 
-`Status` reads shared worker state, `RecentFiles` queries SQLite directly, and mutating methods enqueue work. `Search` waits for the worker if indexing or loading models, and `FileText` extracts documents on a dedicated thread. Errors return `org.freedesktop.DBus.Error.Failed`.
+`Status` reads shared worker state, `RecentFiles` and `Filters` query SQLite directly, and mutating methods enqueue work. `Search` waits for the worker if indexing or loading models, and `FileText` extracts documents on a dedicated thread. Errors return `org.freedesktop.DBus.Error.Failed`.
 
 | Method | Signature | Description |
 |---|---|---|
@@ -68,6 +68,7 @@ Because GNOME Shell ignores `~/.local/share` for search providers, `vinosearch i
 | `LargestFolders` | `(u limit) → a(st)` | Returns up to `limit` non-overlapping subfolders with the most chunks as `(path, chunks)`. |
 | `RecentFiles` | `(u limit) → a(ssx)` | Returns up to `limit` (max 50) recent text files and documents as `(path, kind, mtime_unix)`. |
 | `Search` | `(s query, u limit) → a(ssdssux)` | Full search (max 100 per kind) returning `(path, kind, score, snippet, unit, at, mtime_unix)`. `kind` is `text`, `document`, `session`, `media`, `image`, or `code`. |
+| `Filters` | `(s query) → a(ss)` | The words of `query` that are read as [filters](using.md#filters), in order, as `(filter, query_without_it)`. The second is empty when nothing is left. |
 | `Open` | `(s path, u at) → ()` | Opens an indexed file at position `at` (`0` for start; seconds for media). Fails if not indexed. |
 | `Play` | `(s path, u second) → ()` | Plays an indexed media file or a session's indexed recording from `second`. |
 | `OpenFolder` | `(s path) → ()` | Opens the parent directory of an indexed file via `xdg-open`. |

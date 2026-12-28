@@ -4,6 +4,7 @@
 use super::conditions::{Condition, FileType};
 use super::dates::ends_in_month;
 use super::folders::Folders;
+use super::removal::Layout;
 use super::rules::{self, Phrase, Rule};
 use super::vocabulary::{
     ABOUT, AND, ANY_TYPE, EXCLUDING, IN, JOINING_EXCLUSION, LISTING, NOT, OR, PIECES_OF_CODE,
@@ -17,6 +18,7 @@ pub struct Read {
     pub text: String,
     pub conditions: Vec<Condition>,
     pub taken: Vec<String>,
+    pub layout: Layout,
 }
 
 pub fn may_name_a_folder(text: &str) -> bool {
@@ -75,11 +77,13 @@ pub fn read(text: &str, now: i64, folders: &Folders) -> Option<Read> {
         reader.left.start += 1;
     }
     let mut read = Read {
-        text: typed[reader.left].join(" "),
+        text: typed[reader.left.clone()].join(" "),
         ..Read::default()
     };
+    read.layout.text = reader.left;
     for (words, conditions) in found {
-        read.taken.push(typed[words].join(" "));
+        read.taken.push(typed[words.clone()].join(" "));
+        read.layout.taken.push(words);
         read.conditions.extend(conditions);
     }
     Some(read)
@@ -111,29 +115,31 @@ pub fn read_code(text: &str, now: i64, folders: &Folders) -> Option<Read> {
     }
     found.reverse();
     let mut read = Read {
-        text: typed[reader.left].join(" "),
+        text: typed[reader.left.clone()].join(" "),
         conditions: vec![Condition::Type(FileType::Code)],
         ..Read::default()
     };
+    read.layout.text = reader.left;
     for (words, conditions) in found {
-        read.taken.push(typed[words].join(" "));
+        read.taken.push(typed[words.clone()].join(" "));
+        read.layout.taken.push(words);
         read.conditions.extend(conditions);
     }
     Some(read)
 }
 
-fn plain(word: &str) -> String {
+pub fn plain(word: &str) -> String {
     word.trim_end_matches([',', '.', '?', '!']).to_lowercase()
 }
 
-struct Lead {
+pub struct Lead {
     /// None for "files", which are of any type.
-    file_type: Option<FileType>,
+    pub file_type: Option<FileType>,
     words: usize,
 }
 
 /// The type `words` start with.
-fn lead(words: &[&str]) -> Option<Lead> {
+pub fn lead(words: &[&str]) -> Option<Lead> {
     let first = words.first()?;
     if *first == ANY_TYPE {
         return Some(Lead {

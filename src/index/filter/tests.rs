@@ -633,6 +633,135 @@ fn a_folder_holds_what_is_anywhere_in_it() {
     assert!(!holds(&tax, "/h/tax-old/a.pdf"));
 }
 
+/// Each filter in `q`, and the query without it.
+fn removable(q: &str) -> Vec<(String, String)> {
+    let folders = Folders::new(["/h/Downloads".into()]);
+    Query::removable_at(q, NOW, &folders)
+}
+
+fn check_removal(q: &str, expected: &[(&str, &str)]) {
+    let got = removable(q);
+    let got: Vec<_> = got.iter().map(|(f, q)| (f.as_str(), q.as_str())).collect();
+    assert_eq!(got, expected, "{q}");
+}
+
+#[test]
+fn a_filter_is_removed_with_the_word_that_joined_it() {
+    check_removal(
+        "lease over 1 mb and under 3 mb",
+        &[
+            ("over 1 mb", "lease under 3 mb"),
+            ("under 3 mb", "lease over 1 mb"),
+        ],
+    );
+    check_removal("lease in Downloads", &[("in Downloads", "lease")]);
+    check_removal("files over 5 mb about tax", &[("over 5 mb", "tax")]);
+}
+
+#[test]
+fn removing_a_type_leaves_filters_that_still_count() {
+    check_removal(
+        "photos of a boat over 5 mb",
+        &[
+            ("photos", "a boat over 5 mb"),
+            ("over 5 mb", "photos of a boat"),
+        ],
+    );
+    check_removal(
+        "pdfs over 5 mb about tax",
+        &[
+            ("pdfs", "files over 5 mb about tax"),
+            ("over 5 mb", "pdfs about tax"),
+        ],
+    );
+    check_removal(
+        "pdfs except invoices",
+        &[
+            ("pdfs", "files except invoices"),
+            ("except invoices", "pdfs"),
+        ],
+    );
+}
+
+#[test]
+fn a_type_left_alone_with_words_to_search_for_still_counts() {
+    check_removal(
+        "pdfs lease over 5 mb",
+        &[
+            ("pdfs", "lease over 5 mb"),
+            ("over 5 mb", "pdfs about lease"),
+        ],
+    );
+}
+
+#[test]
+fn a_filter_that_needs_the_one_removed_goes_with_it() {
+    check_removal(
+        "videos about boats over 10 minutes",
+        &[
+            ("videos", "boats"),
+            ("over 10 minutes", "videos about boats"),
+        ],
+    );
+}
+
+#[test]
+fn removing_the_last_filter_leaves_the_words_or_nothing() {
+    check_removal("pdfs", &[("pdfs", "")]);
+    check_removal("code: in python", &[("in python", "")]);
+    check_removal("lease", &[]);
+}
+
+#[test]
+fn code_stays_code_without_its_filters() {
+    check_removal(
+        "code: python function to retry from last week",
+        &[
+            ("python", "code: function to retry from last week"),
+            ("from last week", "code: python function to retry"),
+        ],
+    );
+}
+
+/// Whatever is removed, the words searched for stay, and no filter is new.
+#[test]
+fn removing_a_filter_changes_nothing_else() {
+    let leads = ["", "pdfs ", "pdf files ", "files ", "videos ", "code: "];
+    let texts = ["", "lease ", "about the lease ", "of a boat and a dog "];
+    let filters = [
+        "over 1 mb",
+        "from march 2024",
+        "between march and june 2023",
+        "in Downloads",
+        "over 10 minutes",
+        "except invoices and receipts",
+        "in python",
+    ];
+    let mut removed = 0;
+    for (lead, text) in leads.iter().flat_map(|l| texts.map(|t| (l, t))) {
+        for (a, b) in filters.iter().flat_map(|a| filters.map(|b| (a, b))) {
+            for q in [
+                format!("{lead}{text}{a} {b}"),
+                format!("{lead}{text}{a} and {b}"),
+                format!("{lead}{a} {text}{b}"),
+            ] {
+                let folders = Folders::new(["/h/Downloads".into()]);
+                let before = Query::parse_at(&q, NOW, &folders);
+                for (filter, left) in removable(&q) {
+                    let after = Query::parse_at(&left, NOW, &folders);
+                    assert_eq!(after.text, before.text, "{q:?} less {filter:?}: {left:?}");
+                    assert!(after.taken.len() < before.taken.len(), "{q:?}: {left:?}");
+                    for kept in &after.taken {
+                        assert!(before.taken.contains(kept), "{q:?}: {left:?} has {kept:?}");
+                    }
+                    removed += 1;
+                }
+            }
+        }
+    }
+    assert!(removed > 1000, "{removed}");
+}
+
 #[test]
 fn every_condition_is_decided_once() {
     let all = [

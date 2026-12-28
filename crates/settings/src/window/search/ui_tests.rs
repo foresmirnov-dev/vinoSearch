@@ -10,6 +10,7 @@ use vino_ui::eframe::egui::{Theme, accesskit};
 use vino_ui::egui_kittest::kittest::{NodeT, Queryable};
 use vino_ui::egui_kittest::{Harness, Node};
 
+use super::source::Answer;
 use super::*;
 
 const NOW: i64 = 1_800_000_000;
@@ -32,6 +33,23 @@ impl Source for Fake {
             return Err("the worker has stopped".into());
         }
         Ok(self.results.clone())
+    }
+
+    /// Reads "pdfs" and "over 5 mb" as the runner does.
+    fn filters(&mut self, query: &str) -> Vec<TypedFilter> {
+        let filter = |words: &str, without: &str| TypedFilter {
+            words: words.to_owned(),
+            query_without: without.to_owned(),
+        };
+        match query {
+            "pdfs about tents over 5 mb" => vec![
+                filter("pdfs", "tents over 5 mb"),
+                filter("over 5 mb", "pdfs about tents"),
+            ],
+            "tents over 5 mb" => vec![filter("over 5 mb", "tents")],
+            "over 5 mb" => vec![filter("over 5 mb", "")],
+            _ => Vec::new(),
+        }
     }
 
     fn roots(&mut self) -> Result<Vec<String>, String> {
@@ -661,12 +679,66 @@ fn emptying_the_box_goes_back_to_the_examples() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+fn chips(h: &Harness<'_, SearchWindow>) -> Vec<String> {
+    h.query_all_by_role(Role::Button)
+        .filter_map(|n| n.accesskit_node().label())
+        .filter_map(|l| l.strip_prefix("Remove filter: ").map(str::to_owned))
+        .collect()
+}
+
+#[test]
+fn a_typed_filter_is_a_chip_that_takes_it_out_and_searches_again() {
+    let (w, asked_, dir) = window("pdfs about tents over 5 mb", "chips");
+    let mut h = harness(w, WIDE);
+    answered(&mut h);
+    assert_eq!(chips(&h), ["pdfs", "over 5 mb"]);
+    h.get_by_role_and_label(Role::Button, "Remove filter: pdfs")
+        .click();
+    settle(&mut h);
+    asked(&asked_, &mut h, &Ask::Search(0, "tents over 5 mb".into()));
+    answered(&mut h);
+    assert_eq!(h.state().query, "tents over 5 mb");
+    assert_eq!(chips(&h), ["over 5 mb"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn taking_out_the_only_words_empties_the_window() {
+    let (w, _asked, dir) = window("over 5 mb", "chips-last");
+    let mut h = harness(w, NARROW);
+    answered(&mut h);
+    h.get_by_role_and_label(Role::Button, "Remove filter: over 5 mb")
+        .click();
+    settle(&mut h);
+    assert_eq!(h.state().query, "");
+    assert!(chips(&h).is_empty() && h.state().results.is_empty());
+    h.get_by_role_and_label(Role::Button, "files from this month");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_chip_is_off_while_something_else_is_typed() {
+    let (w, _asked, dir) = window("tents over 5 mb", "chips-typing");
+    let mut h = harness(w, WIDE);
+    answered(&mut h);
+    let disabled = |h: &Harness<'_, SearchWindow>| {
+        h.get_by_role_and_label(Role::Button, "Remove filter: over 5 mb")
+            .accesskit_node()
+            .is_disabled()
+    };
+    assert!(!disabled(&h));
+    h.state_mut().query = "tents over 5 mb and poles".to_owned();
+    settle(&mut h);
+    assert!(disabled(&h));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn an_older_answer_never_replaces_a_newer_one() {
     let (mut w, _asked, dir) = window("", "stale");
     w.asked = 2;
     w.searching = true;
-    w.link.shared.lock().unwrap().results = Some((1, Ok(Vec::new())));
+    w.link.shared.lock().unwrap().results = Some((1, Ok(Answer::default())));
     w.take_answers();
     assert!(w.searching, "the answer to search 1 was taken for search 2");
     std::fs::remove_dir_all(dir).unwrap();

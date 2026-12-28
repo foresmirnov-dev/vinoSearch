@@ -73,6 +73,8 @@ Select **Show all results** on a KRunner match, or click the vinoSearch icon nex
 
 Press `Enter` or double-click a result to open it. Action buttons at the bottom provide **Open folder** and **Copy file** (requires `wl-copy`).
 
+[Filters](#filters) typed in the query show above the results. Click one to take it out of the search box and search again.
+
 While the box is empty, the window shows a few searches to try. Click one to run it. The ones for photos, documents, code, and audio or video only show when that file type is on:
 
 | Search | What it shows |

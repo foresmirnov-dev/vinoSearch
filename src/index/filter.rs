@@ -10,6 +10,7 @@ mod conditions;
 mod dates;
 mod folders;
 mod reader;
+mod removal;
 mod rules;
 #[cfg(test)]
 mod tests;
@@ -59,7 +60,11 @@ pub struct Query {
     pub filter: Filter,
     /// The words taken as filters, as typed.
     pub taken: Vec<String>,
+    layout: removal::Layout,
 }
+
+/// The words a filter was typed as, and the query without it.
+pub type Removable = (String, String);
 
 impl Query {
     /// With no index at hand, so "in Downloads" is not read as a folder.
@@ -70,12 +75,16 @@ impl Query {
     /// With the folders in the index, looked up only for a query that may
     /// name one.
     pub fn parse_for(conn: &Connection, query: &str) -> Result<Self> {
-        let folders = if reader::may_name_a_folder(query) {
-            Folders::indexed(conn)?
-        } else {
-            Folders::default()
-        };
+        let folders = Self::folders_for(conn, query)?;
         Ok(Self::parse_at(query, super::opened::now(), &folders))
+    }
+
+    fn folders_for(conn: &Connection, query: &str) -> Result<Folders> {
+        if reader::may_name_a_folder(query) {
+            Folders::indexed(conn)
+        } else {
+            Ok(Folders::default())
+        }
     }
 
     fn parse_at(query: &str, now: i64, folders: &Folders) -> Self {
@@ -94,7 +103,36 @@ impl Query {
             kinds,
             filter: Filter(read.conditions),
             taken: read.taken,
+            layout: read.layout,
         }
+    }
+
+    /// The filters in `query`, in order.
+    pub fn removable(conn: &Connection, query: &str) -> Result<Vec<Removable>> {
+        let folders = Self::folders_for(conn, query)?;
+        Ok(Self::removable_at(query, super::opened::now(), &folders))
+    }
+
+    fn removable_at(query: &str, now: i64, folders: &Folders) -> Vec<Removable> {
+        let parsed = Self::parse_at(query, now, folders);
+        let of_code = parsed.kinds == [Kind::Code];
+        let prefix = if of_code { "code: " } else { "" };
+        let read = |wording: &str| {
+            let got = Self::parse_at(&format!("{prefix}{wording}"), now, folders);
+            removal::Reading {
+                text: got.text,
+                taken: got.taken,
+            }
+        };
+        let typed: Vec<&str> = scope(query).0.split_whitespace().collect();
+        let without = |i| match removal::without(&typed, &parsed.layout, i, of_code, read) {
+            nothing if nothing.is_empty() => nothing,
+            left => format!("{prefix}{left}"),
+        };
+        let taken = parsed.taken.iter().enumerate();
+        taken
+            .map(|(i, words)| (words.clone(), without(i)))
+            .collect()
     }
 
     /// Filters and nothing to search for: the files that match, newest first.
