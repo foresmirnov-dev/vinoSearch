@@ -1,14 +1,82 @@
-//! `search` and `similar`.
+//! `search` and `similar`, as text or as JSON.
 
 use crate::extract::{self, media, session};
 use crate::index::{self, Hit, Kind};
 use crate::ml::vision;
+use crate::search::results::{Found, found};
 use crate::{Settings, embedder, snippet};
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-pub fn search(query: &str, n: usize, openvino_dir: Option<PathBuf>, s: &Settings) -> Result<bool> {
+/// What `--json` prints: one object, with an empty `results` for no matches
+/// (pinned by `tests/search_json.rs`).
+#[derive(serde::Serialize)]
+struct Document<'a> {
+    filters: &'a [String],
+    results: Vec<Match>,
+}
+
+/// A `Found` by the names `Control1.Search` documents, and the files with
+/// the same content.
+#[derive(serde::Serialize)]
+struct Match {
+    path: String,
+    kind: String,
+    /// None for a file listed for its filters alone, which nothing scored.
+    score: Option<f64>,
+    snippet: String,
+    unit: String,
+    at: u32,
+    mtime: i64,
+    copies: Vec<String>,
+}
+
+impl Match {
+    /// None for a file gone since it was indexed.
+    fn of(mut hit: Hit) -> Option<Match> {
+        let copies = std::mem::take(&mut hit.copies);
+        let scored = hit.line != Hit::WHOLE_FILE;
+        let Found {
+            path,
+            kind,
+            score,
+            snippet,
+            unit,
+            at,
+            mtime,
+        } = found(hit)?;
+        Some(Match {
+            path,
+            kind,
+            score: scored.then(|| to_four_places(score)),
+            snippet,
+            unit,
+            at,
+            mtime,
+            copies,
+        })
+    }
+}
+
+fn to_four_places(score: f64) -> f64 {
+    (score * 1e4).round() / 1e4
+}
+
+fn print_json(filters: &[String], hits: Vec<Hit>) -> Result<()> {
+    let results = hits.into_iter().filter_map(Match::of).collect();
+    let document = Document { filters, results };
+    println!("{}", serde_json::to_string_pretty(&document)?);
+    Ok(())
+}
+
+pub fn search(
+    query: &str,
+    n: usize,
+    json: bool,
+    openvino_dir: Option<PathBuf>,
+    s: &Settings,
+) -> Result<bool> {
     let conn = index::open(&index::default_db()?)?;
     index::purge(&conn, &s.excludes)?;
     index::purge_types(&conn, &s.types)?;
@@ -18,7 +86,12 @@ pub fn search(query: &str, n: usize, openvino_dir: Option<PathBuf>, s: &Settings
         eprintln!("filters: {}", query.taken.join(", "));
     }
     if query.lists_files() {
-        for hit in index::list(&conn, &query.filter, n)? {
+        let hits = index::list(&conn, &query.filter, n)?;
+        if json {
+            print_json(&query.taken, hits)?;
+            return Ok(true);
+        }
+        for hit in hits {
             println!("{}", hit.path);
             print_copies(&hit);
         }
@@ -51,6 +124,10 @@ pub fn search(query: &str, n: usize, openvino_dir: Option<PathBuf>, s: &Settings
         (t1 - t0).as_secs_f64() * 1e3,
         t1.elapsed().as_secs_f64() * 1e3
     );
+    if json {
+        print_json(&query.taken, hits)?;
+        return Ok(true);
+    }
     for hit in hits {
         if hit.kind == Kind::Image {
             println!("{:.3}  {}  (image)", hit.score, hit.path);
@@ -97,6 +174,7 @@ pub fn similar(
     image: PathBuf,
     n: usize,
     min_score: Option<f32>,
+    json: bool,
     openvino_dir: Option<PathBuf>,
     s: &Settings,
 ) -> Result<bool> {
@@ -133,6 +211,10 @@ pub fn similar(
         .into_iter()
         .filter(|h| h.path != key && min_score.is_none_or(|m| h.score >= m))
         .take(n);
+    if json {
+        print_json(&[], shown.collect())?;
+        return Ok(true);
+    }
     for hit in shown {
         println!("{:.3}  {}", hit.score, hit.path);
         print_copies(&hit);
@@ -155,6 +237,40 @@ mod tests {
             vector: None,
             similar: Vec::new(),
         }
+    }
+
+    /// This source file, so there is one to be found on disk.
+    fn a_file_that_exists() -> String {
+        format!("{}/src/cli/search.rs", env!("CARGO_MANIFEST_DIR"))
+    }
+
+    #[test]
+    fn json_has_the_d_bus_names_and_the_copies() {
+        let path = a_file_that_exists();
+        let mut h = hit(Kind::Code, &path, 7);
+        h.score = 0.812_34;
+        h.text = "fn  a()\n{}".into();
+        h.copies = vec!["/h/copy.rs".into()];
+        let mut got = serde_json::to_value(Match::of(h).unwrap()).unwrap();
+        assert!(got["mtime"].take().as_i64().unwrap() > 0);
+        assert_eq!(
+            got,
+            serde_json::json!({
+                "path": path, "kind": "code", "score": 0.8123, "snippet": "fn a() {}",
+                "unit": "line", "at": 7, "mtime": null, "copies": ["/h/copy.rs"],
+            })
+        );
+    }
+
+    #[test]
+    fn a_file_listed_for_its_filters_has_no_score_in_json() {
+        let listed = hit(Kind::Text, &a_file_that_exists(), Hit::WHOLE_FILE);
+        assert_eq!(Match::of(listed).unwrap().score, None);
+    }
+
+    #[test]
+    fn a_file_gone_since_it_was_indexed_is_not_in_json() {
+        assert!(Match::of(hit(Kind::Text, "/nonexistent/gone.md", 1)).is_none());
     }
 
     #[test]
