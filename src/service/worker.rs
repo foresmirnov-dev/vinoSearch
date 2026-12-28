@@ -21,7 +21,8 @@ use crate::ml::embed::Embed;
 use crate::service::sched;
 use anyhow::{Result, anyhow, bail};
 use futures_channel::oneshot;
-use std::collections::BTreeSet;
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -157,7 +158,16 @@ pub struct Work(Mutex<Set>);
 struct Set {
     changes: BTreeSet<PathBuf>,
     roots: Vec<PathBuf>,
-    stale: BTreeSet<PathBuf>,
+    stale_by_path: HashMap<PathBuf, i64>,
+    stale_order: BTreeSet<(Reverse<i64>, PathBuf)>,
+}
+
+fn path_mtime(path: &Path) -> i64 {
+    std::fs::symlink_metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(i64::MAX, |d| d.as_secs() as i64)
 }
 
 #[derive(Debug, PartialEq)]
@@ -172,17 +182,34 @@ impl Work {
     pub fn changed(&self, paths: impl IntoIterator<Item = PathBuf>) {
         let mut s = self.0.lock().unwrap();
         for p in paths {
-            s.stale.remove(&p);
+            if let Some(old) = s.stale_by_path.remove(&p) {
+                s.stale_order.remove(&(Reverse(old), p.clone()));
+            }
             s.changes.insert(p);
         }
     }
 
     pub fn found(&self, paths: impl IntoIterator<Item = PathBuf>) {
+        let items: Vec<(PathBuf, i64)> = paths
+            .into_iter()
+            .map(|p| {
+                let mtime = path_mtime(&p);
+                (p, mtime)
+            })
+            .collect();
+        self.found_with_mtime(items);
+    }
+
+    pub fn found_with_mtime(&self, items: impl IntoIterator<Item = (PathBuf, i64)>) {
         let mut s = self.0.lock().unwrap();
-        for p in paths {
-            if !s.changes.contains(&p) {
-                s.stale.insert(p);
+        for (p, mtime) in items {
+            if s.changes.contains(&p) || s.stale_by_path.get(&p) == Some(&mtime) {
+                continue;
             }
+            if let Some(old) = s.stale_by_path.insert(p.clone(), mtime) {
+                s.stale_order.remove(&(Reverse(old), p.clone()));
+            }
+            s.stale_order.insert((Reverse(mtime), p));
         }
     }
 
@@ -202,10 +229,12 @@ impl Work {
         if roots_only {
             return None;
         }
-        s.changes
-            .pop_first()
-            .or_else(|| s.stale.pop_first())
-            .map(Item::Check)
+        if let Some(p) = s.changes.pop_first() {
+            return Some(Item::Check(p));
+        }
+        let (_, p) = s.stale_order.pop_first()?;
+        s.stale_by_path.remove(&p);
+        Some(Item::Check(p))
     }
 
     /// Drop a forgotten root: a Reindex of it still waiting would make it a root
@@ -215,12 +244,22 @@ impl Work {
         s.roots.retain(|r| r != root);
         let covered = |p: &PathBuf| !p.starts_with(root) || roots.iter().any(|r| p.starts_with(r));
         s.changes.retain(covered);
-        s.stale.retain(covered);
+        let mut dropped = Vec::new();
+        s.stale_by_path.retain(|p, mtime| {
+            let keep = covered(p);
+            if !keep {
+                dropped.push((Reverse(*mtime), p.clone()));
+            }
+            keep
+        });
+        for key in dropped {
+            s.stale_order.remove(&key);
+        }
     }
 
     pub fn pending(&self) -> bool {
         let s = self.0.lock().unwrap();
-        !(s.changes.is_empty() && s.roots.is_empty() && s.stale.is_empty())
+        !(s.changes.is_empty() && s.roots.is_empty() && s.stale_order.is_empty())
     }
 }
 
@@ -568,7 +607,7 @@ fn check_unread(
         return Ok(true);
     }
     if index::is_real_dir(path) {
-        work.found(index::stale(conn, path, ex, types)?);
+        work.found_with_mtime(index::stale_with_mtime(conn, path, ex, types)?);
         return Ok(true);
     }
     if index::settled_unread(conn, path, types)?.is_some() {
@@ -614,13 +653,13 @@ fn register_root(
     db: &Path,
     root: &Path,
     rules: &Rules,
-) -> Result<Vec<PathBuf>> {
+) -> Result<Vec<(PathBuf, i64)>> {
     let root = index::resolve_root(root, &rules.excludes)?;
     index::add_root(conn, &root)?;
     if let Err(e) = encryption::save_roots(db, conn) {
         eprintln!("saving the folder list: {e:#}");
     }
-    index::stale(conn, &root, &rules.excludes, &rules.types)
+    index::stale_with_mtime(conn, &root, &rules.excludes, &rules.types)
 }
 
 /// Best `k` chunks of each kind for `query`, text first, or of code alone for
@@ -1155,7 +1194,7 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
                 Ok(paths) => {
                     eprintln!("{}: {} paths to check", root.display(), paths.len());
                     self.status.walked(&root, Ok(paths.len() as u64));
-                    self.status.work.found(paths);
+                    self.status.work.found_with_mtime(paths);
                 }
                 Err(e) => {
                     eprintln!("indexing {}: {e:#}", root.display());
@@ -1364,6 +1403,45 @@ mod tests {
             ]
         );
         assert!(!work.pending());
+    }
+
+    #[test]
+    fn work_drains_stale_paths_newest_mtime_first_and_updates_on_requeue() {
+        let work = Work::default();
+        work.found_with_mtime([
+            (p("/h/old"), 100),
+            (p("/h/newest"), 300),
+            (p("/h/mid"), 200),
+            (p("/h/mid_a"), 200),
+        ]);
+        work.found_with_mtime([(p("/h/old"), 400)]);
+        work.found_with_mtime([(p("/h/mid"), 200)]);
+        let mut order = Vec::new();
+        while let Some(item) = work.take(false) {
+            order.push(item);
+        }
+        assert_eq!(
+            order,
+            [
+                Item::Check(p("/h/old")),
+                Item::Check(p("/h/newest")),
+                Item::Check(p("/h/mid")),
+                Item::Check(p("/h/mid_a")),
+            ]
+        );
+        assert!(!work.pending());
+    }
+
+    #[test]
+    fn a_missing_path_found_drains_before_existing_files() {
+        let work = Work::default();
+        work.found_with_mtime([(p("/h/existing"), 1_700_000_000)]);
+        work.found([p("/nonexistent-vinosearch-test-path")]);
+        assert_eq!(
+            work.take(false),
+            Some(Item::Check(p("/nonexistent-vinosearch-test-path")))
+        );
+        assert_eq!(work.take(false), Some(Item::Check(p("/h/existing"))));
     }
 
     #[test]
