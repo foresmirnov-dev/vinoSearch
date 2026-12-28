@@ -88,10 +88,28 @@ impl Found {
     }
 }
 
+/// Words of a query that were read as a filter.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypedFilter {
+    pub words: String,
+    /// The query without them; empty for nothing left.
+    pub query_without: String,
+}
+
+/// What a search came back with.
+#[derive(Debug, Default)]
+pub struct Answer {
+    pub files: Vec<Found>,
+    pub filters: Vec<TypedFilter>,
+}
+
 pub trait Source: Send + 'static {
     /// The window is open: a search is likely.
     fn prepare(&mut self);
     fn search(&mut self, query: &str) -> Result<Vec<Found>, String>;
+    /// The filters typed in `query`; none if they can't be had, as from a
+    /// runner older than this window.
+    fn filters(&mut self, query: &str) -> Vec<TypedFilter>;
     /// The indexed folders, for the folder filter.
     fn roots(&mut self) -> Result<Vec<String>, String>;
     /// Open `path` at `at` (0 for the top), as KRunner opens a match.
@@ -116,7 +134,7 @@ pub enum Ask {
 #[derive(Default)]
 pub struct Answers {
     /// The latest search answered, by its number.
-    pub results: Option<(u64, Result<Vec<Found>, String>)>,
+    pub results: Option<(u64, Result<Answer, String>)>,
     pub roots: Vec<String>,
     /// Why the last action failed, until the window shows it.
     pub refused: Option<String>,
@@ -196,8 +214,11 @@ fn run(source: &mut impl Source, out: &Mutex<Answers>, ask: Ask) {
     };
     let (result, done) = match ask {
         Ask::Search(n, query) => {
-            let found = source.search(&query);
-            out.lock().unwrap_or_else(|e| e.into_inner()).results = Some((n, found));
+            let answer = source.search(&query).map(|files| Answer {
+                files,
+                filters: source.filters(&query),
+            });
+            out.lock().unwrap_or_else(|e| e.into_inner()).results = Some((n, answer));
             return;
         }
         Ask::Open(path, at) => (source.open(&path, at), None),
@@ -297,6 +318,17 @@ impl Source for Runner {
                 mtime,
             })
             .collect())
+    }
+
+    fn filters(&mut self, query: &str) -> Vec<TypedFilter> {
+        let filters: zbus::Result<Vec<(String, String)>> = self.invoke("Filters", &(query,));
+        let filters = filters.unwrap_or_default().into_iter();
+        filters
+            .map(|(words, query_without)| TypedFilter {
+                words,
+                query_without,
+            })
+            .collect()
     }
 
     fn roots(&mut self) -> Result<Vec<String>, String> {

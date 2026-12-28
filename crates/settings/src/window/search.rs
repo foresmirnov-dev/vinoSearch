@@ -30,7 +30,7 @@ mod examples;
 mod source;
 mod thumbs;
 
-use source::{Ask, Found, Kind, Link, Source};
+use source::{Ask, Found, Kind, Link, Source, TypedFilter};
 use thumbs::{Thumb, Thumbs};
 
 const TITLE: &str = "vinoSearch";
@@ -152,6 +152,8 @@ pub struct SearchWindow {
     asked: u64,
     searching: bool,
     results: Vec<Found>,
+    /// Those read from the query, unlike `filters`.
+    typed_filters: Vec<TypedFilter>,
     error: Option<String>,
     filters: Filters,
     selected: Option<String>,
@@ -184,6 +186,7 @@ impl SearchWindow {
             asked: 0,
             searching: false,
             results: Vec::new(),
+            typed_filters: Vec::new(),
             error: None,
             filters: Filters::default(),
             selected: None,
@@ -224,6 +227,7 @@ impl SearchWindow {
         self.typed_at = None;
         self.searching = false;
         self.results.clear();
+        self.typed_filters.clear();
         self.error = None;
         self.selected = None;
     }
@@ -266,8 +270,9 @@ impl SearchWindow {
         {
             self.searching = false;
             match answer {
-                Ok(results) => {
-                    self.results = results;
+                Ok(answer) => {
+                    self.results = answer.files;
+                    self.typed_filters = answer.filters;
                     self.error = None;
                     self.drop_a_type_filter_these_results_lack();
                     if self.selected().is_none() {
@@ -276,6 +281,7 @@ impl SearchWindow {
                 }
                 Err(e) => {
                     self.results.clear();
+                    self.typed_filters.clear();
                     self.error = Some(e);
                 }
             }
@@ -661,6 +667,7 @@ impl SearchWindow {
             }
             return;
         }
+        self.typed_filter_chips(ui);
         let status = if self.searching && self.results.is_empty() {
             Some(RichText::new("Searching…").color(p.muted))
         } else if self.searched.is_empty() {
@@ -707,6 +714,48 @@ impl SearchWindow {
             }
             section(ui, "Text and documents", texts.len());
             self.list(ui, &texts, &mut first);
+        }
+    }
+
+    /// The filters read from the query, each a button that takes it out. Off
+    /// while the box says something else, which taking one out would undo, and
+    /// until a search under way brings its own.
+    fn typed_filter_chips(&mut self, ui: &mut egui::Ui) {
+        if self.typed_filters.is_empty() {
+            return;
+        }
+        let p = theme::palette(ui.ctx());
+        let current = !self.searching && self.query.trim() == self.searched;
+        let mut chosen = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+            ui.label(
+                RichText::new("Filters in your search")
+                    .size(12.5)
+                    .color(p.muted),
+            );
+            for f in &self.typed_filters {
+                let button = Button::tonal(f.words.as_str()).icon(Icon::Close).small();
+                let chip = ui
+                    .add_enabled(current, button)
+                    .on_hover_text("Remove from the search");
+                ui.ctx().accesskit_node_builder(chip.id, |node| {
+                    node.set_label(format!("Remove filter: {}", f.words));
+                });
+                if chip.clicked() {
+                    chosen = Some(f.query_without.clone());
+                }
+            }
+        });
+        ui.add_space(8.0);
+        if let Some(query) = chosen {
+            self.query = query;
+            self.focus_query = true;
+            if self.query.is_empty() {
+                self.forget_the_search();
+            } else {
+                self.search();
+            }
         }
     }
 

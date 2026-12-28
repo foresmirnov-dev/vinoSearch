@@ -1118,6 +1118,13 @@ impl Control {
         )
     }
 
+    /// The words of `query` that `Search` takes as filters, each with the query without it, for
+    /// the search window to show and take out. Needs no model.
+    fn filters(&self, query: String) -> zbus::fdo::Result<Vec<(String, String)>> {
+        let db = self.db.lock().map_err(failed)?;
+        index::Query::removable(&db, &query).map_err(failed)
+    }
+
     /// Open an indexed file at `line`, as KRunner's Run does.
     #[zbus(name = "Open")]
     fn open_file(&self, path: String, line: u32) -> zbus::fdo::Result<()> {
