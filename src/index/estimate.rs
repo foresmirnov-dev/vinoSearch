@@ -348,6 +348,7 @@ mod tests {
         let dir = tree("rules");
         put(&dir.join("notes.md"), 2 * TEXT_BYTES_PER_CHUNK as usize); // 2 chunks
         put(&dir.join("a/main.rs"), CODE_BYTES_PER_CHUNK as usize + 1); // 2 chunks
+        put(&dir.join("a/Dockerfile"), CODE_BYTES_PER_CHUNK as usize); // 1 chunk
         put(&dir.join("a/empty.txt"), 0); // none
         put(&dir.join("target/gen.rs"), 5000); // build output
         put(&dir.join(".git/x.md"), 5000); // hidden
@@ -369,14 +370,14 @@ mod tests {
         assert_eq!(
             est.kinds[3],
             Tally {
-                files: 1,
-                bytes: CODE_BYTES_PER_CHUNK + 1,
-                chunks: 2
+                files: 2,
+                bytes: 2 * CODE_BYTES_PER_CHUNK + 1,
+                chunks: 3
             }
         );
-        assert_eq!(est.files(), 3);
+        assert_eq!(est.files(), 4);
         assert_eq!(est.kinds[2].files, 0);
-        assert_eq!(est.index_bytes(), 4 * INDEX_BYTES_PER_CHUNK);
+        assert_eq!(est.index_bytes(), 5 * INDEX_BYTES_PER_CHUNK);
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -244,9 +244,11 @@ fn drop_split_hand_over(conn: &Connection) -> Result<()> {
 /// root, as anything no longer wanted does; those holding a key or token,
 /// or generated or minified by their content, go here, since nothing reads
 /// an unchanged file again. With code off (the default) the rest go at the
-/// next `purge_types`, as images do when turned off.
+/// next `purge_types`, as images do when turned off. The key is new since
+/// `CMakeLists.txt` became code, to move those indexed as text before (pinned
+/// by `index::pipeline_tests::a_cmake_lists_indexed_as_text_moves_to_code`).
 fn code_apart(conn: &Connection) -> Result<()> {
-    const KEY: &str = "kind.code";
+    const KEY: &str = "kind.code.by_name";
     let done = |c: &Connection| -> rusqlite::Result<bool> {
         c.query_row("SELECT count(*) FROM meta WHERE key = ?1", [KEY], |r| {
             r.get(0)
@@ -296,7 +298,7 @@ fn code_apart(conn: &Connection) -> Result<()> {
 const LOG_FILES_CHUNKS: &str =
     "INSERT INTO chunk_log (chunk_id) SELECT id FROM chunks WHERE file_id = ?1";
 
-/// Files with text chunks and a code extension: `(id, path)`.
+/// Files with text chunks and a name or extension of code: `(id, path)`.
 fn code_indexed_as_text(tx: &Connection) -> Result<Vec<(i64, String)>> {
     let mut files: Vec<(i64, String)> = tx
         .prepare(
