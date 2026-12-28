@@ -25,9 +25,18 @@ const QUESTION_WORDS: &[&str] = &[
     "how", "what", "why", "when", "where", "who", "which", "can", "could", "do", "does", "did",
     "is", "are", "was", "were", "should", "will",
 ];
-/// Before a condition these change what it means, and exclusions aren't
-/// supported (pinned by `tests::a_negated_condition_is_not_applied_backwards`).
-const REVERSING_WORDS: &[&str] = &["not", "no", "or", "except", "without", "never", "isn't"];
+/// Before a size, date or length these change what it means, and only types
+/// and names can be excluded (pinned by `tests::a_negated_condition_is_not_applied_backwards`).
+const REVERSING_WORDS: &[&str] = &[
+    "not",
+    "no",
+    "or",
+    "except",
+    "excluding",
+    "without",
+    "never",
+    "isn't",
+];
 
 const VIDEO_EXTENSIONS: &[&str] = &[
     "mp4", "m4v", "mkv", "webm", "mov", "avi", "mpg", "mpeg", "wmv",
@@ -99,6 +108,93 @@ impl FileType {
     }
 }
 
+/// Files left out: "images not screenshots", "pdfs except invoices".
+#[derive(Debug, Clone, PartialEq)]
+pub enum Exclusion {
+    Type(FileType),
+    Screenshots,
+    /// Files with this word in their name, singular or plural. What they say
+    /// isn't looked at.
+    Named(String),
+}
+
+impl Exclusion {
+    fn of(word: &str) -> Self {
+        if let Some(t) = FileType::plural(word) {
+            return Self::Type(t);
+        }
+        match word {
+            "screenshots" | "screenshot" => Self::Screenshots,
+            _ => Self::Named(word.to_owned()),
+        }
+    }
+
+    fn holds(&self, path: &Path) -> bool {
+        match self {
+            Self::Type(t) => t.holds(path),
+            Self::Screenshots => is_screenshot(path),
+            Self::Named(word) => {
+                let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                words_in(&name).iter().any(|w| same_noun(w, word))
+            }
+        }
+    }
+}
+
+/// Going by its name or a folder's, as screenshot tools write them:
+/// `Screenshot_20261227.png`, `Screenshot From 2026-12-27.png`, `Pictures/Screenshots/`.
+fn is_screenshot(path: &Path) -> bool {
+    path.iter().any(|part| {
+        let letters: String = part
+            .to_string_lossy()
+            .chars()
+            .filter(|c| c.is_alphabetic())
+            .collect();
+        letters.to_lowercase().contains("screenshot")
+    })
+}
+
+/// The words of a file name, lowercase: `TaxInvoice_2026-march` is tax, invoice, march.
+fn words_in(name: &str) -> Vec<String> {
+    let mut words = vec![String::new()];
+    let mut after_lowercase = false;
+    for c in name.chars() {
+        let starts_word = !c.is_alphabetic() || c.is_uppercase() && after_lowercase;
+        if starts_word {
+            words.push(String::new());
+        }
+        if c.is_alphabetic() {
+            words.last_mut().unwrap().extend(c.to_lowercase());
+        }
+        after_lowercase = c.is_lowercase();
+    }
+    words.retain(|w| !w.is_empty());
+    words
+}
+
+fn same_noun(a: &str, b: &str) -> bool {
+    let b = singulars(b);
+    singulars(a).iter().any(|form| b.contains(form))
+}
+
+/// `word`, and what it may be the plural of.
+fn singulars(word: &str) -> Vec<String> {
+    const SHORTEST: usize = 3;
+    let mut forms = vec![word.to_owned()];
+    let stems = [
+        word.strip_suffix('s').map(str::to_owned),
+        word.strip_suffix("es").map(str::to_owned),
+        word.strip_suffix("ies").map(|stem| format!("{stem}y")),
+    ];
+    forms.extend(
+        stems
+            .into_iter()
+            .flatten()
+            .filter(|s| s.chars().count() >= SHORTEST),
+    );
+    forms
+}
+
 /// The kind an indexed file is listed as, by its name. Image extensions are a
 /// setting, so an image is whatever is no other kind.
 pub(super) fn listed_kind(path: &Path) -> Kind {
@@ -116,11 +212,17 @@ pub struct Filter {
     pub before: Option<i64>,
     pub longer_than: Option<f64>,
     pub shorter_than: Option<f64>,
+    pub except: Vec<Exclusion>,
 }
 
 impl Filter {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// Whether a file so named is of the type wanted and not left out.
+    pub(super) fn takes(&self, path: &Path) -> bool {
+        self.file_type.is_none_or(|t| t.holds(path)) && !self.except.iter().any(|e| e.holds(path))
     }
 
     fn add(&mut self, condition: Condition) {
@@ -269,12 +371,24 @@ fn filtered(text: &str, now: i64) -> Option<(String, Filter, Vec<String>)> {
         }
     }
     let after_first = taken.len();
-    while let Some((from, to, c)) = last_condition(&words, start, end, timed, now) {
-        if in_quotes(&typed[..from]) {
+    loop {
+        let from = if let Some((from, to, c)) = last_condition(&words, start, end, timed, now)
+            && !in_quotes(&typed[..from])
+        {
+            filter.add(c);
+            taken.insert(after_first, typed[from..to].join(" "));
+            from
+        } else if lead.is_some()
+            && filter.except.is_empty()
+            && let Some((from, except)) = last_exclusion(&typed, &words, start, end)
+            && !in_quotes(&typed[..from])
+        {
+            filter.except = except;
+            taken.insert(after_first, typed[from..end].join(" "));
+            from
+        } else {
             break;
-        }
-        filter.add(c);
-        taken.insert(after_first, typed[from..to].join(" "));
+        };
         end = from;
     }
 
@@ -344,6 +458,49 @@ fn last_condition(
                 .last()
                 .is_some_and(|w| REVERSING_WORDS.contains(&w.as_str()))
         })
+}
+
+/// What `words[start..end]` closes by leaving out, and where that starts.
+/// Only single words, as "a", "a and b" or "a, b": more can be about anything.
+fn last_exclusion(
+    typed: &[&str],
+    words: &[String],
+    start: usize,
+    end: usize,
+) -> Option<(usize, Vec<Exclusion>)> {
+    let is_word = |w: &str, any: &[&str]| any.contains(&w);
+    let negation = (start..end)
+        .rev()
+        .find(|&i| is_word(&words[i], &["not", "except", "excluding"]))?;
+    let mut except = Vec::new();
+    let mut expected = true;
+    for i in negation + 1..end {
+        let word = words[i].as_str();
+        if is_word(word, &["and", "or"]) {
+            if expected && !typed[i - 1].ends_with(',') {
+                return None;
+            }
+            expected = true;
+            continue;
+        }
+        if !expected || !can_be_excluded(word, &words[negation]) {
+            return None;
+        }
+        except.push(Exclusion::of(word));
+        expected = typed[i].ends_with(',');
+    }
+    if except.is_empty() || expected {
+        return None;
+    }
+    let joined = negation > start && is_word(&words[negation - 1], &["but", "and"]);
+    Some((negation - usize::from(joined), except))
+}
+
+/// "Not" needs a plural after it: "images not loading" is a problem to look
+/// up (pinned by `tests::not_before_anything_but_a_plural_excludes_nothing`).
+fn can_be_excluded(word: &str, negation: &str) -> bool {
+    let a_word = word.chars().count() > 2 && word.chars().all(char::is_alphabetic);
+    a_word && (negation != "not" || word.ends_with('s'))
 }
 
 fn condition(words: &[String], timed: bool, now: i64) -> Option<Condition> {
@@ -596,7 +753,6 @@ mod tests {
             "how to upload files over 5 mb",
             "notes from last week's meeting",
             "photos from 2019",
-            "images not screenshots",
             "recipes under 30 minutes",
             "what changed yesterday",
             "meeting yesterday",
@@ -623,6 +779,112 @@ mod tests {
         ] {
             check(q, q, Filter::default());
         }
+    }
+
+    fn excepting(t: Option<FileType>, except: &[Exclusion]) -> Filter {
+        Filter {
+            file_type: t,
+            except: except.to_vec(),
+            ..Filter::default()
+        }
+    }
+
+    fn named(word: &str) -> Exclusion {
+        Exclusion::Named(word.to_owned())
+    }
+
+    #[test]
+    fn a_type_or_a_name_can_be_left_out() {
+        let images = Some(FileType::Image);
+        let pdfs = Some(FileType::Pdf);
+        let no_screenshots = excepting(images, &[Exclusion::Screenshots]);
+        check("images not screenshots", "", no_screenshots.clone());
+        check(
+            "photos of a boat but not screenshots",
+            "a boat",
+            no_screenshots,
+        );
+        check(
+            "pdfs except invoices",
+            "",
+            excepting(pdfs, &[named("invoices")]),
+        );
+        let two = excepting(pdfs, &[named("invoices"), named("receipts")]);
+        for q in [
+            "pdfs except invoices and receipts",
+            "pdfs excluding invoices, receipts",
+            "pdfs not invoices, or receipts",
+        ] {
+            check(q, "", two.clone());
+        }
+        let not_videos = excepting(None, &[Exclusion::Type(FileType::Video)]);
+        check("files except videos", "", not_videos);
+    }
+
+    #[test]
+    fn an_exclusion_goes_before_or_after_other_filters() {
+        for q in [
+            "pdfs about tax over 5 mb except invoices",
+            "pdfs about tax except invoices over 5 mb",
+            "pdfs over 5 mb about tax except invoices",
+        ] {
+            let wanted = Filter {
+                over_bytes: Some(5_000_000),
+                ..excepting(Some(FileType::Pdf), &[named("invoices")])
+            };
+            check(q, "tax", wanted);
+        }
+    }
+
+    #[test]
+    fn not_before_anything_but_a_plural_excludes_nothing() {
+        for q in ["images not loading", "videos not playing", "pdfs not found"] {
+            check(q, q, Filter::default());
+        }
+    }
+
+    #[test]
+    fn wording_that_names_no_single_word_excludes_nothing() {
+        for q in [
+            "pdfs except bank statements",
+            "pdfs except",
+            "pdfs except invoices and",
+            "pdfs except and invoices",
+            "pdfs \"except invoices\"",
+            "notes not invoices",
+            "everything except invoices",
+        ] {
+            check(q, q, Filter::default());
+        }
+    }
+
+    #[test]
+    fn a_name_is_matched_by_whole_words_singular_or_plural() {
+        for name in [
+            "invoice-12.pdf",
+            "Invoices.pdf",
+            "TaxInvoice_2026.pdf",
+            "march invoice.pdf",
+        ] {
+            assert!(named("invoices").holds(Path::new(name)), "{name}");
+        }
+        assert!(!named("invoices").holds(Path::new("/invoices/lease.pdf")));
+        assert!(!named("cats").holds(Path::new("/concatenate.pdf")));
+        assert!(named("taxes").holds(Path::new("/tax 2025.pdf")));
+        assert!(named("copies").holds(Path::new("/lease copy.pdf")));
+    }
+
+    #[test]
+    fn a_screenshot_goes_by_its_name_or_folder() {
+        for path in [
+            "/p/Screenshot_20261227_101500.png",
+            "/p/Screenshot From 2026-12-27 10-15-00.png",
+            "/p/Screen Shot 2026-12-27.png",
+            "/p/Screenshots/a.png",
+        ] {
+            assert!(Exclusion::Screenshots.holds(Path::new(path)), "{path}");
+        }
+        assert!(!Exclusion::Screenshots.holds(Path::new("/p/screen.png")));
     }
 
     #[test]

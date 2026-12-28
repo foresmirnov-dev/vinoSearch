@@ -108,7 +108,7 @@ fn files(conn: &Connection, filter: &Filter) -> Result<Vec<File>> {
     for file in rows {
         let file = file?;
         let path = Path::new(&file.path);
-        if listed_kind(path) != Kind::Code && filter.file_type.is_none_or(|t| t.holds(path)) {
+        if listed_kind(path) != Kind::Code && filter.takes(path) {
             out.push(file);
         }
     }
@@ -262,6 +262,20 @@ mod tests {
         assert_eq!(hits[0].copies, ["/copy.md"]);
         assert_eq!(paths(hits), ["/new.md", "/old.md"]);
         assert_eq!(list(&conn, &over(5_000_000), 1).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn files_left_out_are_not_listed() {
+        let dir = Scratch::new("among-except");
+        let conn = dir.db();
+        for path in ["/beach.png", "/Screenshot_1.png", "/lease.pdf"] {
+            add(&conn, path, 10, 0, path, None);
+        }
+        let query = super::super::Query::parse("images not screenshots");
+        assert_eq!(
+            paths(list(&conn, &query.filter, 10).unwrap()),
+            ["/beach.png"]
+        );
     }
 
     #[test]

@@ -29,6 +29,7 @@ Say what kind of file you want in the query and vinoSearch filters by it. The wo
 | Type | `pdfs`, `photos` (or `pictures`, `images`), `videos`, `audio files`, `spreadsheets`, `presentations`, `documents`, first in the query |
 | Size | `over 5 mb`, `under 100 kb`, `larger than 1 gb`, `smaller than 2 mb` |
 | Modified date | `from today`, `from yesterday`, `from last week`, `from this month`, `from the last 3 days`, `since yesterday`, `older than 2 years` |
+| Left out | `not screenshots`, `except invoices`, `excluding videos`, in a query that starts with a type or `files` |
 | Length | `longer than 10 minutes`, `shorter than 1 hour`; `over 10 minutes` after `videos` or `audio files` |
 
 - Filters go at the end of the query or right after the type. Join two with `and` if you like: "videos over 1 gb and from last month".
@@ -37,7 +38,11 @@ Say what kind of file you want in the query and vinoSearch filters by it. The wo
 - A MB is 1,000,000 bytes.
 - Dates are when the file was last modified, not when a photo was taken.
 - Only indexed files are found, so "videos over 1 gb" needs audio and video turned on in **File types**.
-- Only English wording is understood, and exclusions such as "images not screenshots" aren't.
+- `except invoices` leaves out files with "invoice" or "invoices" in their name. Files that only mention invoices stay. List several with `and`: "pdfs except invoices and receipts".
+- `not screenshots` leaves out images whose name or folder says "screenshot". A renamed screenshot still shows.
+- `not` needs a plural after it, so "images not loading" is searched as typed.
+- Sizes, dates and lengths can't be left out: use `under 5 mb`, not "not over 5 mb".
+- Only English wording is understood.
 
 These are searched as typed, with no filters: questions ("how to upload files over 5 mb"), anything in quotes, and `code:` queries. The CLI prints the filters it used.
 
