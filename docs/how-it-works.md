@@ -39,6 +39,7 @@ Supported formats: PDF (per-page text), Word, PowerPoint, Excel, and OpenDocumen
 
 Source code indexing is disabled by default. It covers Rust, Python, JavaScript, TypeScript, Go, C, C++, Java, Kotlin, shell, SQL, CSS, and other common languages. Turning code off drops it from the index.
 
+- Files known by name count as code too: `Makefile`, `Dockerfile` (and variants such as `Dockerfile.dev`), `Containerfile`, `justfile`, `CMakeLists.txt`, `meson.build`, `BUILD.bazel`, `Rakefile`, and `Gemfile`. Scripts with no extension aren't indexed.
 - Normal queries never return code; prefix a query with `code:` to search source code exclusively.
 - Respects `.gitignore`, `.ignore`, `.git/info/exclude`, and global git excludes, and skips `third_party`, `third-party`, `3rdparty`, and `vendored` directories.
 - Skips generated files (protobuf outputs, `.d.ts`, minified JS, `@generated` headers), secret filenames (`secrets.py`, `credentials.js`), private keys, and recognizable API tokens.

@@ -429,6 +429,48 @@ fn code_indexed_as_text_moves_to_its_own_kind_once() {
     assert_eq!(counts_by_kind(&t.db()).unwrap()[3], (0, 0));
 }
 
+#[test]
+fn a_cmake_lists_indexed_as_text_moves_to_code() {
+    let t = Tree::new("cmake-migrate");
+    t.write("CMakeLists.txt", "add_library(boat boat.c)\n");
+    t.write("notes.txt", "about the boat\n");
+    let mut conn = t.db();
+    let mut emb = FakeEmbed::default();
+    check(&mut conn, &mut emb, &t, &code_on());
+    conn.execute_batch(
+        "UPDATE chunks SET kind = 0;
+         DELETE FROM meta WHERE key = 'kind.code.by_name';
+         INSERT INTO meta (key, value) VALUES ('kind.code', '1');",
+    )
+    .unwrap();
+    drop(conn);
+
+    let conn = t.db();
+    assert_eq!(
+        found(&conn, "code: boat"),
+        [(Kind::Code, "CMakeLists.txt".to_owned())]
+    );
+    assert_eq!(found(&conn, "boat"), [(Kind::Text, "notes.txt".to_owned())]);
+}
+
+#[test]
+fn a_dockerfile_is_found_unless_it_holds_a_token() {
+    let t = Tree::new("dockerfile");
+    t.write("app/Dockerfile", "FROM debian\nRUN apt install ffmpeg\n");
+    t.write(
+        "leaky/Dockerfile",
+        &format!("FROM debian\nENV GITHUB_TOKEN=ghp_{}\n", "a1B2".repeat(9)),
+    );
+    let mut conn = t.db();
+    let mut emb = FakeEmbed::default();
+    check(&mut conn, &mut emb, &t, &code_on());
+    assert_eq!(
+        found(&conn, "code: ffmpeg"),
+        [(Kind::Code, "Dockerfile".to_owned())]
+    );
+    assert_eq!(emb.documents, 1, "the one with a token is not embedded");
+}
+
 /// Every chunk text, as an index from before code was a kind of its own
 /// has them, and a file holding a key among them.
 fn as_before_code_was_a_kind(conn: &Connection, t: &Tree) {
@@ -444,8 +486,10 @@ fn as_before_code_was_a_kind(conn: &Connection, t: &Tree) {
         [],
     )
     .unwrap();
-    conn.execute_batch("UPDATE chunks SET kind = 0; DELETE FROM meta WHERE key = 'kind.code';")
-        .unwrap();
+    conn.execute_batch(
+        "UPDATE chunks SET kind = 0; DELETE FROM meta WHERE key = 'kind.code.by_name';",
+    )
+    .unwrap();
 }
 
 const SESSION_V1: &str = "vinowhisper-session/1";

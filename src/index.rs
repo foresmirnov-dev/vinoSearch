@@ -300,9 +300,11 @@ fn is_prose(path: &Path) -> bool {
 }
 
 fn text_file(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| TEXT_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+    !crate::index::code::is_code_by_name(path)
+        && path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| TEXT_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
 pub(crate) fn skipped_dir(name: &str) -> bool {

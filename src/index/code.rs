@@ -21,7 +21,40 @@ pub const EXTENSIONS: &[&str] = &[
     "c", "h", "cc", "cpp", "cxx", "hh", "hpp", "hxx", "m", "mm", "java", "kt", "kts", "scala",
     "swift", "dart", "rb", "php", "pl", "pm", "lua", "zig", "nix", "cs", "fs", "ex", "exs", "erl",
     "hs", "ml", "mli", "clj", "r", "jl", "sh", "bash", "zsh", "fish", "ps1", "css", "scss", "sass",
-    "less", "sql", "qml", "cmake", "gd", "glsl", "wgsl", "proto",
+    "less", "sql", "qml", "cmake", "gd", "glsl", "wgsl", "proto", "mk",
+];
+/// Code by its whole name, in any case. Unlike the extensions, one may end in
+/// a text extension: `CMakeLists.txt` is code (pinned by
+/// `tests::a_cmake_lists_is_code_and_another_txt_is_text`).
+const NAMES: &[&str] = &[
+    "makefile",
+    "gnumakefile",
+    "dockerfile",
+    "containerfile",
+    "justfile",
+    "cmakelists.txt",
+    "meson.build",
+    "build.bazel",
+    "rakefile",
+    "gemfile",
+];
+/// Names that also take a suffix for a variant, as in `Dockerfile.dev`.
+const NAMES_WITH_VARIANTS: &[&str] = &["dockerfile", "containerfile"];
+/// Suffixes of a file kept beside a Dockerfile: config, which often holds
+/// credentials, and pictures. Text and documents are told apart by their own lists.
+const NOT_VARIANTS: &[&str] = &[
+    "dockerignore",
+    "env",
+    "json",
+    "lock",
+    "toml",
+    "yaml",
+    "yml",
+    "png",
+    "jpg",
+    "jpeg",
+    "svg",
+    "webp",
 ];
 /// Directories of other people's code checked in, inside a git work tree. `vendor` and
 /// `node_modules` are skipped for every kind (`index::SKIP_DIRS`).
@@ -53,9 +86,34 @@ const SECRET_NAMES: &[&str] = &["secret", "credential", "password", "passwd"];
 const IGNORES_TTL: Duration = Duration::from_secs(60);
 
 pub fn is_code(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+    is_code_by_name(path)
+        || path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// Whether `path` is code whatever its extension says.
+pub fn is_code_by_name(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let name = name.to_ascii_lowercase();
+    NAMES.contains(&name.as_str()) || is_variant(&name)
+}
+
+/// `dockerfile.dev`, but not `dockerfile.md` or `dockerfile.env` (pinned by
+/// `tests::a_dockerfile_variant_is_code`,
+/// `tests::a_file_about_a_dockerfile_is_not_code`).
+fn is_variant(name: &str) -> bool {
+    let Some((stem, suffix)) = name.split_once('.') else {
+        return false;
+    };
+    let last = suffix.rsplit('.').next().unwrap_or(suffix);
+    NAMES_WITH_VARIANTS.contains(&stem)
+        && !NOT_VARIANTS.contains(&last)
+        && !crate::index::TEXT_EXTENSIONS.contains(&last)
+        && !crate::extract::is_document(Path::new(name))
 }
 
 pub fn code_query(query: &str) -> Option<&str> {
@@ -571,6 +629,60 @@ mod tests {
         }
         for e in EXTENSIONS {
             assert!(!crate::index::TEXT_EXTENSIONS.contains(e), "{e} is both");
+        }
+    }
+
+    #[test]
+    fn a_file_known_by_its_whole_name_is_code() {
+        for name in [
+            "Makefile",
+            "GNUmakefile",
+            "Dockerfile",
+            "Containerfile",
+            "justfile",
+            "Justfile",
+            "meson.build",
+            "BUILD.bazel",
+            "Rakefile",
+            "Gemfile",
+            "rules.mk",
+        ] {
+            assert!(is_code(&Path::new("/a").join(name)), "{name}");
+        }
+        for name in ["LICENSE", "Makefile.am", "my-Dockerfile", "Gemfile.lock"] {
+            assert!(!is_code(&Path::new("/a").join(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_cmake_lists_is_code_and_another_txt_is_text() {
+        let kind = |p| crate::index::readable_kind(Path::new(p));
+        assert_eq!(kind("/a/CMakeLists.txt"), Some(crate::index::Kind::Code));
+        assert_eq!(kind("/a/lists.txt"), Some(crate::index::Kind::Text));
+    }
+
+    #[test]
+    fn a_dockerfile_variant_is_code() {
+        for name in [
+            "Dockerfile.dev",
+            "Containerfile.ci",
+            "dockerfile.arm64.prod",
+        ] {
+            assert!(is_code(&Path::new("/a").join(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_file_about_a_dockerfile_is_not_code() {
+        for name in [
+            "Dockerfile.md",
+            "Dockerfile.pdf",
+            "Dockerfile.png",
+            "Dockerfile.env",
+            "Dockerfile.dev.env",
+            "Dockerfile.dockerignore",
+        ] {
+            assert!(!is_code(&Path::new("/a").join(name)), "{name}");
         }
     }
 
