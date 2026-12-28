@@ -3083,6 +3083,48 @@ mod tests {
     }
 
     #[test]
+    fn cyrillic_yo_and_ye_match_each_other_in_word_index() {
+        let (_dir, conn) = words_db("cyrillic-yo", &["3D-тренажёр по высоте", "чёрный ящик"]);
+        let a = Words::find(&conn, "тренажер").unwrap();
+        let b = Words::find(&conn, "тренажёр").unwrap();
+        assert_eq!(a.ids, [1]);
+        assert_eq!(b.ids, [1]);
+        assert_eq!(Words::find(&conn, "черный").unwrap().ids, [2]);
+    }
+
+    #[test]
+    fn cyrillic_misspelt_words_find_the_nearest_word() {
+        let (_dir, conn) = words_db(
+            "cyrillic-typo",
+            &[
+                "электробезопасность и пожарная безопасность",
+                "страховочная привязь",
+            ],
+        );
+        let w = Words::find(&conn, "электробезопастность").unwrap();
+        assert_eq!(w.ids, [1]);
+        assert_eq!(
+            w.corrected,
+            [(
+                "электробезопастность".to_owned(),
+                "электробезопасность".to_owned()
+            )]
+        );
+        let w2 = Words::find(&conn, "страховачная").unwrap();
+        assert_eq!(w2.ids, [2]);
+    }
+
+    #[test]
+    fn short_cyrillic_words_are_not_miscorrected_to_unrelated_neighbours() {
+        let (_dir, conn) = words_db("cyrillic-short", &["прошли годы", "покрытие из хрома"]);
+        for q in ["горы", "храма", "борща"] {
+            let w = Words::find(&conn, q).unwrap();
+            assert!(w.corrected.is_empty(), "{q}: {:?}", w.corrected);
+            assert!(w.ids.is_empty(), "{q}: {:?}", w.ids);
+        }
+    }
+
+    #[test]
     fn numbers_identifiers_and_quoted_words_are_not_corrected() {
         let (_dir, conn) = words_db(
             "typo-exact",

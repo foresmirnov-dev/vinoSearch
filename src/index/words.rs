@@ -94,8 +94,13 @@ fn quoted(query: &str) -> bool {
     query.len() > 1 && query.starts_with('"') && query[1..].find('"') == Some(query.len() - 2)
 }
 
+/// Fold Cyrillic `ё`/`Ё` to `е` to match the FTS5 index triggers.
+fn fold_yo(s: &str) -> String {
+    s.replace(['ё', 'Ё'], "е")
+}
+
 fn phrase(term: &str) -> String {
-    format!("\"{}\"", term.replace('"', "\"\""))
+    format!("\"{}\"", fold_yo(term).replace('"', "\"\""))
 }
 
 /// `query`'s words, a quoted part (to the closing quote or the end) as one.
@@ -159,6 +164,11 @@ pub(super) fn ranked(conn: &Connection, terms: &[String]) -> rusqlite::Result<Op
 /// have too many neighbours. From this many, two edits are allowed.
 const CORRECT_FROM: usize = 4;
 const TWO_EDITS_FROM: usize = 8;
+/// Inflected non-ASCII scripts have dense short neighbours, so require longer
+/// words before attempting edit-distance correction (pinned by
+/// `index::tests::short_cyrillic_words_are_not_miscorrected_to_unrelated_neighbours`).
+const CORRECT_FROM_NON_ASCII: usize = 6;
+const TWO_EDITS_FROM_NON_ASCII: usize = 12;
 /// Nearest words kept as alternatives, and how much rarer than the most
 /// common of them one may be: a word in a tenth as many chunks is mostly a
 /// misspelling itself.
@@ -186,27 +196,38 @@ fn corrected(conn: &Connection, query: &str) -> rusqlite::Result<Option<Words>> 
     let mut terms = Vec::new();
     let mut corrected = Vec::new();
     for (word, was_quoted) in quoted_terms(query) {
+        let char_len = word.chars().count();
+        let min_len = if word.is_ascii() {
+            CORRECT_FROM
+        } else {
+            CORRECT_FROM_NON_ASCII
+        };
         let plain = !was_quoted
-            && word.chars().count() >= CORRECT_FROM
+            && char_len >= min_len
             && word.chars().all(char::is_alphabetic)
-            && word.is_ascii()
             && !identifier(word);
-        let lower = word.to_lowercase();
+        let lower = fold_yo(&word.to_lowercase());
         if !plain || doc_count.exists([&lower])? {
             if word.chars().any(char::is_alphanumeric) {
                 terms.push(phrase(word));
             }
             continue;
         }
-        let edits = if lower.len() >= TWO_EDITS_FROM { 2 } else { 1 };
+        let lower_chars = lower.chars().count();
+        let two_from = if word.is_ascii() {
+            TWO_EDITS_FROM
+        } else {
+            TWO_EDITS_FROM_NON_ASCII
+        };
+        let edits = if lower_chars >= two_from { 2 } else { 1 };
         let first = lower.chars().next().expect("CORRECT_FROM letters");
-        let after = char::from_u32(first as u32 + 1).expect("ascii");
+        let after = next_scalar(first);
         let mut near: Vec<(usize, i64, String)> = slice
             .query_map(params![first.to_string(), after.to_string()], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
             })?
             .filter_map(Result::ok)
-            .filter(|(t, _)| t.len().abs_diff(lower.len()) <= edits)
+            .filter(|(t, _)| t.chars().count().abs_diff(lower_chars) <= edits)
             .filter_map(|(t, doc)| within(&lower, &t, edits).map(|d| (d, doc, t)))
             .collect();
         let Some(best) = near.iter().map(|(d, ..)| *d).min() else {
@@ -249,11 +270,23 @@ fn quoted_terms(query: &str) -> Vec<(&str, bool)> {
         .collect()
 }
 
+/// The next valid Unicode scalar value after `c`, skipping the surrogate range.
+fn next_scalar(c: char) -> char {
+    let n = c as u32 + 1;
+    let n = if (0xD800..=0xDFFF).contains(&n) {
+        0xE000
+    } else {
+        n
+    };
+    char::from_u32(n).unwrap_or(char::MAX)
+}
+
 /// The Damerau-Levenshtein distance from `a` to `b` (optimal string
-/// alignment: an adjacent swap is one edit) if it is at most `max`. Bytes,
-/// so ASCII only, which `corrected` checks.
+/// alignment: an adjacent swap is one edit) if it is at most `max`. Operates
+/// on Unicode scalar values so Cyrillic and accented scripts work too.
 fn within(a: &str, b: &str, max: usize) -> Option<usize> {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
     let mut rows = vec![vec![0usize; b.len() + 1]; a.len() + 1];
     for (i, row) in rows.iter_mut().enumerate() {
         row[0] = i;
