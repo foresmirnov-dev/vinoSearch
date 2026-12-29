@@ -1358,8 +1358,8 @@ fn boost(hits: &mut [Hit], bonuses: &HashMap<String, f32>) {
         }
     }
     hits.sort_by(|a, b| {
-        group(a.kind)
-            .cmp(&group(b.kind))
+        result_group(a)
+            .cmp(&result_group(b))
             .then(b.score.total_cmp(&a.score))
     });
 }
@@ -1775,6 +1775,29 @@ mod tests {
         assert_eq!(
             paths(hits),
             ["/photos/visual_strong.jpg", "/photos/ocr_weak.jpg"]
+        );
+    }
+
+    #[test]
+    fn boost_keeps_image_ocr_hits_in_images_group() {
+        let mut hits = vec![
+            hit(Kind::Document, 0.75, "/docs/report.pdf"),
+            hit(Kind::Media, 0.70, "/videos/clip.mp4"),
+            hit(Kind::Image, 0.80, "/photos/visual.jpg"),
+            hit(Kind::Document, 0.85, "/photos/sign.jpg"),
+        ];
+        let bonuses = HashMap::from([("/docs/report.pdf".to_owned(), 0.02)]);
+        boost(&mut hits, &bonuses);
+        let order: Vec<&str> = hits.iter().map(|h| h.path.as_str()).collect();
+        assert_eq!(
+            order,
+            [
+                "/docs/report.pdf",
+                "/videos/clip.mp4",
+                "/photos/sign.jpg",
+                "/photos/visual.jpg",
+            ],
+            "re-sorting after boosting an opened file must keep image OCR hits under Images"
         );
     }
 
