@@ -11,6 +11,7 @@
 //! editor = "code"
 //! player = "mpv --start={seconds} {file}"
 //! rank_opened = true
+//! remember_searches = true
 //! system_title_bar = true
 //! system_colors = true
 //!
@@ -180,6 +181,10 @@ pub struct Config {
     /// vinoSearch before first. Off forgets what was opened [default: true].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rank_opened: Option<bool>,
+    /// List past searches in the empty search window. Off forgets them, except
+    /// saved ones [default: true].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remember_searches: Option<bool>,
     /// The settings and search windows use the desktop's title bar instead of
     /// drawing their own [default: false].
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -321,6 +326,7 @@ impl Default for Config {
             editor: None,
             player: None,
             rank_opened: None,
+            remember_searches: None,
             system_title_bar: None,
             system_colors: None,
             update_reminders: None,
@@ -489,6 +495,10 @@ impl Config {
             Some(on) => doc["rank_opened"] = toml_edit::value(on),
             None => drop(doc.remove("rank_opened")),
         }
+        match self.remember_searches {
+            Some(on) => doc["remember_searches"] = toml_edit::value(on),
+            None => drop(doc.remove("remember_searches")),
+        }
         match self.system_title_bar {
             Some(on) => doc["system_title_bar"] = toml_edit::value(on),
             None => drop(doc.remove("system_title_bar")),
@@ -631,6 +641,10 @@ impl Config {
 
     pub fn rank_opened(&self) -> bool {
         self.rank_opened.unwrap_or(true)
+    }
+
+    pub fn remember_searches(&self) -> bool {
+        self.remember_searches.unwrap_or(true)
     }
 
     pub fn system_title_bar(&self) -> bool {
@@ -829,6 +843,9 @@ mod tests {
         assert!(!c.index_on_battery());
         let c: Config = toml::from_str("rank_opened = false\n").unwrap();
         assert!(!c.rank_opened());
+        assert!(c.remember_searches());
+        let c: Config = toml::from_str("remember_searches = false\n").unwrap();
+        assert!(!c.remember_searches());
         assert!(!c.system_title_bar());
         let c: Config = toml::from_str("system_title_bar = true\n").unwrap();
         assert!(c.system_title_bar());

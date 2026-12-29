@@ -75,7 +75,18 @@ Press `Enter` or double-click a result to open it. Action buttons at the bottom 
 
 [Filters](#filters) typed in the query show above the results. Click one to take it out of the search box and search again.
 
-While the box is empty, the window shows a few searches to try. Click one to run it. The ones for photos, documents, code, and audio or video only show when that file type is on:
+### Recent and saved searches
+
+While the box is empty, the window lists your saved searches and your last 50. Click one, or press `Up` or `Down` and then `Enter`, to run it again with the filters it had. Only the words and filters are kept, not the results, so a saved "pdfs from this week" always means the current week.
+
+- A search counts as recent once you open or copy a result, or its results have been on screen for 2.5 seconds.
+- **Save search**, or `Ctrl+D`, keeps it. Do it again to undo.
+- `Shift+Delete` removes the selected one from the list.
+- Turn off **Recent searches** on the **Search** page in settings to forget them. Saved ones stay.
+
+### Example searches
+
+While the box is empty, the window also shows a few searches to try. Click one to run it. The ones for photos, documents, code, and audio or video only show when that file type is on:
 
 | Search | What it shows |
 |---|---|

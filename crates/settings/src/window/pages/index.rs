@@ -96,10 +96,17 @@ impl SettingsWindow {
                         widgets::stat(ui, value, label);
                     });
                     let total = s.chunks.max(1) as f32;
+                    let non_image_chunks = s
+                        .text_chunks
+                        .saturating_add(s.document_chunks)
+                        .saturating_add(s.code_chunks)
+                        .saturating_add(s.session_chunks)
+                        .saturating_add(s.media_chunks);
+                    let image_chunks = s.chunks.saturating_sub(non_image_chunks);
                     let shares = [
                         (s.text_chunks, "Text"),
                         (s.document_chunks, "Documents"),
-                        (s.image_files, "Images"),
+                        (image_chunks, "Images"),
                         (s.code_chunks, "Code"),
                         (s.session_chunks, "Sessions"),
                         (s.media_chunks, "Media"),
