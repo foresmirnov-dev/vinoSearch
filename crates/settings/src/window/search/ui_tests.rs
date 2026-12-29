@@ -19,6 +19,7 @@ const NOW: i64 = 1_800_000_000;
 struct Fake {
     results: Vec<Found>,
     asked: Arc<Mutex<Vec<Ask>>>,
+    past: Vec<Past>,
 }
 
 impl Source for Fake {
@@ -52,6 +53,35 @@ impl Source for Fake {
         }
     }
 
+    fn past(&mut self) -> Vec<Past> {
+        self.past.clone()
+    }
+
+    fn remember(&mut self, query: &str, filters: &str) {
+        self.asked
+            .lock()
+            .unwrap()
+            .push(Ask::Remember(query.to_owned(), filters.to_owned()));
+    }
+
+    fn save(&mut self, query: &str, filters: &str) -> Result<(), String> {
+        self.past.retain(|s| s.query != query);
+        self.past.insert(0, past(query, filters, true));
+        Ok(())
+    }
+
+    fn unsave(&mut self, query: &str) -> Result<(), String> {
+        for s in self.past.iter_mut().filter(|s| s.query == query) {
+            s.saved = false;
+        }
+        Ok(())
+    }
+
+    fn forget(&mut self, query: &str) -> Result<(), String> {
+        self.past.retain(|s| s.query != query);
+        Ok(())
+    }
+
     fn roots(&mut self) -> Result<Vec<String>, String> {
         Ok(vec!["/srv/notes".into(), "/srv/photos".into()])
     }
@@ -83,6 +113,14 @@ impl Source for Fake {
     fn copy(&mut self, path: &str) -> Result<(), String> {
         self.asked.lock().unwrap().push(Ask::Copy(path.to_owned()));
         Ok(())
+    }
+}
+
+fn past(query: &str, filters: &str, saved: bool) -> Past {
+    Past {
+        query: query.to_owned(),
+        filters: Filters::from_text(filters),
+        saved,
     }
 }
 
@@ -137,11 +175,16 @@ fn results(photos: &Path) -> Vec<Found> {
 type Asked = Arc<Mutex<Vec<Ask>>>;
 
 fn window(query: &str, name: &str) -> (SearchWindow, Asked, PathBuf) {
+    window_with(query, name, Vec::new())
+}
+
+fn window_with(query: &str, name: &str, past: Vec<Past>) -> (SearchWindow, Asked, PathBuf) {
     let dir = photos(name);
     let asked = Asked::default();
     let fake = Fake {
         results: results(&dir),
         asked: Arc::clone(&asked),
+        past,
     };
     let mut w = SearchWindow::with(query, fake);
     w.now = || NOW;
@@ -405,6 +448,7 @@ fn a_session_with_a_recording_plays_it_and_still_opens_its_transcript() {
             1,
         )],
         asked: Arc::clone(&asked_),
+        past: Vec::new(),
     };
     let mut w = SearchWindow::with("budget", fake);
     w.now = || NOW;
@@ -439,6 +483,7 @@ fn media_sessions_and_code_have_filters_and_media_a_section_of_its_own() {
             found("/srv/p/beach.png", Kind::Image, "", "", 0, 1),
         ],
         asked: Arc::clone(&asked),
+        past: Vec::new(),
     };
     let mut h = harness(SearchWindow::with("camping", fake), WIDE);
     answered(&mut h);
@@ -731,6 +776,198 @@ fn a_chip_is_off_while_something_else_is_typed() {
     settle(&mut h);
     assert!(disabled(&h));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn has_button(h: &Harness<'_, SearchWindow>, name: &str) -> bool {
+    h.query_by_role_and_label(Role::Button, name).is_some()
+}
+
+fn press(h: &mut Harness<'_, SearchWindow>, name: &str) {
+    h.get_by_role_and_label(Role::Button, name).click();
+    settle(h);
+}
+
+fn listed(h: &mut Harness<'_, SearchWindow>) {
+    until(h, "the past searches", |w| !w.past.is_empty());
+}
+
+fn remembered(asked: &Asked) -> Vec<Ask> {
+    let asked = asked.lock().unwrap();
+    let kept = asked.iter().filter(|a| matches!(a, Ask::Remember(..)));
+    kept.cloned().collect()
+}
+
+#[test]
+fn a_past_search_runs_again_with_its_filters() {
+    let saved = vec![
+        past("tents", r#"{"text":false,"modified":"week"}"#, true),
+        past("boats", "", false),
+    ];
+    for size in [WIDE, NARROW] {
+        let (w, asked_, dir) = window_with("", "past", saved.clone());
+        let mut h = harness(w, size);
+        listed(&mut h);
+        h.get_by_role_and_label(Role::Heading, "Saved searches");
+        h.get_by_role_and_label(Role::Heading, "Recent searches");
+        assert!(has_button(&h, "files from this month"), "examples stay");
+        press(
+            &mut h,
+            "tents, Images, Documents, Code, Sessions, Media, Past week",
+        );
+        asked(&asked_, &mut h, &Ask::Search(0, "tents".into()));
+        answered(&mut h);
+        assert_eq!(h.state().query, "tents");
+        assert!(!h.state().filters.text);
+        assert_eq!(h.state().filters.modified, Modified::Week);
+        assert!(has_button(&h, "Saved"), "{size:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn up_or_down_in_an_empty_box_reaches_the_first_past_search() {
+    for key in [Key::ArrowUp, Key::ArrowDown] {
+        let (w, asked_, dir) = window_with("", "past-keys", vec![past("boats", "", false)]);
+        let mut h = harness(w, WIDE);
+        listed(&mut h);
+        h.key_press(key);
+        settle(&mut h);
+        assert!(
+            h.get_by_role_and_label(Role::Button, "boats").is_focused(),
+            "{key:?}"
+        );
+        h.key_press(Key::Enter);
+        settle(&mut h);
+        asked(&asked_, &mut h, &Ask::Search(0, "boats".into()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_past_search_is_saved_and_removed_from_the_keyboard() {
+    let searches = vec![past("boats", "", false), past("tents", "", false)];
+    let (w, _asked, dir) = window_with("", "past-edit", searches);
+    let mut h = harness(w, WIDE);
+    listed(&mut h);
+    h.key_press(Key::ArrowDown);
+    settle(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::D);
+    until(&mut h, "the save", |w| w.past[0].saved);
+    h.get_by_role_and_label(Role::Button, "boats").focus();
+    settle(&mut h);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Delete);
+    until(&mut h, "the removal", |w| w.past.len() == 1);
+    assert_eq!(h.state().past[0].query, "tents");
+    press(&mut h, "Remove tents");
+    until(&mut h, "the other removal", |w| w.past.is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn typing_goes_on_from_the_end_of_a_search_that_was_clicked() {
+    for (typed, clicked, filled) in [
+        ("", "café boats", "café boats"),
+        ("", "files from this month", "files from this month"),
+        (
+            "pdfs about tents over 5 mb",
+            "Remove filter: pdfs",
+            "tents over 5 mb",
+        ),
+    ] {
+        let searches = vec![past("café boats", "", false)];
+        let (w, _asked, dir) = window_with(typed, "caret", searches);
+        let mut h = harness(w, WIDE);
+        listed(&mut h);
+        answered(&mut h);
+        press(&mut h, clicked);
+        h.get_by_role_and_label(Role::TextInput, "Search")
+            .type_text(" more");
+        settle(&mut h);
+        assert_eq!(h.state().query, format!("{filled} more"), "{clicked}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn only_a_few_recent_searches_show_until_asked_for_more() {
+    let many = (0..past::FEW + 3)
+        .map(|i| past(&format!("search {i}"), "", false))
+        .collect();
+    let (w, _asked, dir) = window_with("", "past-many", many);
+    let mut h = harness(w, WIDE);
+    listed(&mut h);
+    assert!(has_button(&h, "search 4") && !has_button(&h, "search 5"));
+    press(&mut h, "Show 3 more");
+    assert!(has_button(&h, "search 7"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_search_is_saved_with_its_filters_and_unsaved() {
+    let (w, _asked, dir) = window("camping", "save");
+    let mut h = harness(w, WIDE);
+    answered(&mut h);
+    h.state_mut().filters.images = false;
+    settle(&mut h);
+    press(&mut h, "Save search");
+    until(&mut h, "the save", |w| w.is_saved());
+    let kept = past("camping", r#"{"images":false}"#, true);
+    assert_eq!(h.state().past, [kept]);
+    h.state_mut().filters.images = true;
+    settle(&mut h);
+    assert!(
+        has_button(&h, "Save search"),
+        "other filters are not the saved search"
+    );
+    h.state_mut().filters.images = false;
+    h.key_press_modifiers(Modifiers::COMMAND, Key::D);
+    until(&mut h, "the unsave", |w| !w.past[0].saved);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_search_is_remembered_once_it_stands_or_is_used() {
+    let (w, asked_, dir) = window("", "stands");
+    let mut h = harness(w, WIDE);
+    h.state_mut().query = "camping".into();
+    h.state_mut().search();
+    while h.state().searching {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.step();
+    }
+    h.run_steps((STANDS / 2.0 / f64::from(h.ctx.input(|i| i.predicted_dt))) as usize);
+    assert!(remembered(&asked_).is_empty(), "too soon");
+    let camping = Ask::Remember("camping".into(), String::new());
+    asked(&asked_, &mut h, &camping);
+
+    h.state_mut().query = "boats".into();
+    h.state_mut().search();
+    answered(&mut h);
+    show_the_action_bar(&mut h);
+    press(&mut h, "Open at line 12 trip.md");
+    let boats = Ask::Remember("boats".into(), String::new());
+    asked(&asked_, &mut h, &boats);
+    for _ in 0..100 {
+        settle(&mut h);
+    }
+    assert_eq!(remembered(&asked_), [camping, boats], "once each");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_search_that_found_nothing_is_not_remembered() {
+    let asked_ = Asked::default();
+    let fake = Fake {
+        results: Vec::new(),
+        asked: Arc::clone(&asked_),
+        past: Vec::new(),
+    };
+    let mut h = harness(SearchWindow::with("camping", fake), WIDE);
+    answered(&mut h);
+    for _ in 0..100 {
+        settle(&mut h);
+    }
+    assert!(remembered(&asked_).is_empty());
 }
 
 #[test]

@@ -102,6 +102,7 @@ pub fn open(path: &Path) -> Result<Connection> {
     vectors_table(&conn)?;
     crate::index::ocr_cache::create(&conn)?;
     crate::index::opened::create(&conn)?;
+    crate::index::searches::create(&conn)?;
     crate::index::ocr_cache::prune(&conn)?;
     hand_over(&conn)?;
     words_table(&conn)?;
