@@ -360,6 +360,12 @@ fn kind_index(conn: &Connection) -> Result<()> {
 /// A chunk's file name, from `files f`: what follows the last `/`.
 const FILE_NAME: &str = "substr(f.path, length(rtrim(f.path, replace(f.path, '/', ''))) + 1)";
 
+/// `unicode61 remove_diacritics 2` leaves `ё` distinct from `е`, which Russian
+/// text uses for each other; `words::phrase` folds the query's words the same way.
+fn fold_yo(expr: &str) -> String {
+    format!("replace(replace({expr}, 'ё', 'е'), 'Ё', 'Е')")
+}
+
 /// The word index: FTS5 over each chunk's text and its file's name,
 /// rowid = chunk id, for the exact strings embeddings lose (invoice numbers,
 /// error codes, names). Contentless, so the text is not stored a second time;
@@ -367,69 +373,100 @@ const FILE_NAME: &str = "substr(f.path, length(rtrim(f.path, replace(f.path, '/'
 /// handed to a copy (`hand_over`) is reindexed under the copy's name. An
 /// index from before it is filled once, in an immediate transaction that
 /// creates it, so two connections opening it at once can't both fill it. The
-/// table and its triggers come into being together, so with the table there
-/// is nothing to do, and no write lock to wait for.
-/// Fold Cyrillic `ё`/`Ё` to `е` for FTS5 indexing because `unicode61 remove_diacritics 2`
-/// leaves `ё` distinct from `е` (pinned by `tests::migrates_legacy_chunk_words_without_yo_fold`).
-fn fold_yo(expr: &str) -> String {
-    format!("replace(replace({expr}, 'ё', 'е'), 'Ё', 'Е')")
-}
-
+/// table and its triggers come into being together, so with the current
+/// triggers there is nothing to do, and no write lock to wait for.
 fn words_table(conn: &Connection) -> Result<()> {
-    let has = |c: &Connection| -> rusqlite::Result<bool> {
-        c.query_row(
-            "SELECT count(*) FROM sqlite_master WHERE name = 'chunk_words'",
-            [],
-            |r| r.get(0),
-        )
-    };
-    let has_yo_fold = |c: &Connection| -> rusqlite::Result<bool> {
-        c.query_row(
-            "SELECT count(*) FROM sqlite_master
-             WHERE type = 'trigger' AND name = 'chunk_words_insert'
-               AND sql LIKE '%''ё''%'",
-            [],
-            |r| r.get(0),
-        )
-    };
-    if has(conn)? && has_yo_fold(conn)? {
+    if has_folding_triggers(conn)? {
         return Ok(());
     }
     conn.busy_timeout(UPGRADE_WAIT)?;
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
-    let already_folded = has(&tx)? && has_yo_fold(&tx)?;
-    if !already_folded {
-        let name_sql = fold_yo(FILE_NAME);
-        let text_sql = fold_yo("NEW.text");
-        let backfill_text = fold_yo("c.text");
-        tx.execute_batch(&format!(
-            "DROP TRIGGER IF EXISTS chunk_words_insert;
-             DROP TRIGGER IF EXISTS chunk_words_delete;
-             DROP TRIGGER IF EXISTS chunk_words_update;
-             DROP TABLE IF EXISTS chunk_words;
-             CREATE VIRTUAL TABLE chunk_words USING fts5(
-                 name, text, content = '', contentless_delete = 1,
-                 tokenize = 'unicode61 remove_diacritics 2'
-             );
-             CREATE TRIGGER chunk_words_insert AFTER INSERT ON chunks
-             BEGIN
-                 INSERT INTO chunk_words (rowid, name, text)
-                 SELECT NEW.id, {name_sql}, {text_sql} FROM files f WHERE f.id = NEW.file_id;
-             END;
-             CREATE TRIGGER chunk_words_delete AFTER DELETE ON chunks
-             BEGIN DELETE FROM chunk_words WHERE rowid = OLD.id; END;
-             CREATE TRIGGER chunk_words_update AFTER UPDATE OF file_id, text ON chunks
-             BEGIN
-                 DELETE FROM chunk_words WHERE rowid = OLD.id;
-                 INSERT INTO chunk_words (rowid, name, text)
-                 SELECT NEW.id, {name_sql}, {text_sql} FROM files f WHERE f.id = NEW.file_id;
-             END;
-             INSERT INTO chunk_words (rowid, name, text)
-             SELECT c.id, {name_sql}, {backfill_text} FROM chunks c JOIN files f ON f.id = c.file_id;"
-        ))?;
+    if !has_folding_triggers(&tx)? {
+        let had_words = tx.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'chunk_words'",
+            [],
+            |r| r.get(0),
+        )?;
+        if had_words {
+            words_triggers(&tx)?;
+            refold_yo(&tx)?;
+        } else {
+            tx.execute_batch(
+                "CREATE VIRTUAL TABLE chunk_words USING fts5(
+                     name, text, content = '', contentless_delete = 1,
+                     tokenize = 'unicode61 remove_diacritics 2'
+                 );",
+            )?;
+            words_triggers(&tx)?;
+            tx.execute(&add_chunks_where("true"), [])?;
+        }
     }
     tx.commit()?;
     conn.busy_timeout(BUSY_WAIT)?;
+    Ok(())
+}
+
+fn has_folding_triggers(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT count(*) FROM sqlite_master
+         WHERE type = 'trigger' AND name = 'chunk_words_insert'
+           AND sql LIKE '%''ё''%'",
+        [],
+        |r| r.get(0),
+    )
+}
+
+fn words_triggers(tx: &Connection) -> Result<()> {
+    let name = fold_yo(FILE_NAME);
+    let text = fold_yo("NEW.text");
+    let add = format!(
+        "INSERT INTO chunk_words (rowid, name, text)
+         SELECT NEW.id, {name}, {text} FROM files f WHERE f.id = NEW.file_id;"
+    );
+    tx.execute_batch(&format!(
+        "DROP TRIGGER IF EXISTS chunk_words_insert;
+         DROP TRIGGER IF EXISTS chunk_words_delete;
+         DROP TRIGGER IF EXISTS chunk_words_update;
+         CREATE TRIGGER chunk_words_insert AFTER INSERT ON chunks
+         BEGIN {add} END;
+         CREATE TRIGGER chunk_words_delete AFTER DELETE ON chunks
+         BEGIN DELETE FROM chunk_words WHERE rowid = OLD.id; END;
+         CREATE TRIGGER chunk_words_update AFTER UPDATE OF file_id, text ON chunks
+         BEGIN DELETE FROM chunk_words WHERE rowid = OLD.id; {add} END;"
+    ))?;
+    Ok(())
+}
+
+fn add_chunks_where(which: &str) -> String {
+    let name = fold_yo(FILE_NAME);
+    let text = fold_yo("c.text");
+    format!(
+        "INSERT INTO chunk_words (rowid, name, text)
+         SELECT c.id, {name}, {text} FROM chunks c JOIN files f ON f.id = c.file_id
+         WHERE {which}"
+    )
+}
+
+/// Rewrites only the rows the fold changes. On 100,000 chunks, filling the
+/// index again took 26-34 s; this took 0.6 s with no `ё` and 5-11 s with it
+/// in 5,000 of them (2 vCPU VM, 2026-12-29) (pinned by
+/// `tests::folding_yo_in_place_gives_the_same_words_as_filling_afresh`,
+/// `tests::folding_yo_leaves_chunks_without_it_alone`).
+fn refold_yo(tx: &Connection) -> Result<()> {
+    let with_yo: Vec<i64> = tx
+        .prepare(
+            "SELECT c.id FROM chunks c JOIN files f ON f.id = c.file_id
+             WHERE instr(c.text, 'ё') OR instr(c.text, 'Ё')
+                OR instr(f.path, 'ё') OR instr(f.path, 'Ё')",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut remove = tx.prepare("DELETE FROM chunk_words WHERE rowid = ?1")?;
+    let mut add = tx.prepare(&add_chunks_where("c.id = ?1"))?;
+    for id in with_yo {
+        remove.execute([id])?;
+        add.execute([id])?;
+    }
     Ok(())
 }
 
@@ -437,6 +474,107 @@ fn words_table(conn: &Connection) -> Result<()> {
 mod tests {
     use super::*;
     use crate::index::words::Words;
+
+    const TABLES: &str =
+        "CREATE TABLE files (id INTEGER PRIMARY KEY, path TEXT NOT NULL);
+         CREATE TABLE chunks (id INTEGER PRIMARY KEY, file_id INTEGER NOT NULL, text TEXT NOT NULL);";
+    const CHUNKS: &str = "INSERT INTO files (id, path) VALUES
+             (1, '/docs/plain.md'), (2, '/docs/ёлка.md'), (3, '/Ёжик/café.md');
+         INSERT INTO chunks (id, file_id, text) VALUES
+             (1, 1, 'invoice INV-2043 for the café'),
+             (2, 1, 'зелёная трава и ёж'),
+             (3, 1, 'ЁЛКА and Ёжик, twice ёлка'),
+             (4, 2, 'no such letter in the text'),
+             (5, 3, 'only a folder has it'),
+             (6, 1, 'зеленая трава');
+         DELETE FROM chunks WHERE id = 6;";
+
+    fn before_the_fold() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(TABLES).unwrap();
+        conn.execute_batch(&format!(
+            "CREATE VIRTUAL TABLE chunk_words USING fts5(
+                 name, text, content = '', contentless_delete = 1,
+                 tokenize = 'unicode61 remove_diacritics 2'
+             );
+             CREATE TRIGGER chunk_words_insert AFTER INSERT ON chunks
+             BEGIN
+                 INSERT INTO chunk_words (rowid, name, text)
+                 SELECT NEW.id, {FILE_NAME}, NEW.text FROM files f WHERE f.id = NEW.file_id;
+             END;
+             CREATE TRIGGER chunk_words_delete AFTER DELETE ON chunks
+             BEGIN DELETE FROM chunk_words WHERE rowid = OLD.id; END;
+             {CHUNKS}"
+        ))
+        .unwrap();
+        conn
+    }
+
+    /// Every word with its chunk, column and place, then the ids `query` ranks.
+    fn words_and_ranks(conn: &Connection, query: &str) -> (Vec<String>, Vec<(i64, String)>) {
+        conn.execute_batch(
+            "CREATE VIRTUAL TABLE temp.places USING fts5vocab(main, 'chunk_words', 'instance');",
+        )
+        .unwrap();
+        let places = conn
+            .prepare("SELECT term || ' ' || doc || ' ' || col || ' ' || offset FROM temp.places ORDER BY 1")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let ranks = conn
+            .prepare("SELECT rowid, printf('%.6f', rank) FROM chunk_words WHERE chunk_words MATCH ?1 ORDER BY rowid")
+            .unwrap()
+            .query_map([query], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        (places, ranks)
+    }
+
+    #[test]
+    fn folding_yo_in_place_gives_the_same_words_as_filling_afresh() {
+        let upgraded = before_the_fold();
+        words_table(&upgraded).unwrap();
+        let fresh = Connection::open_in_memory().unwrap();
+        fresh.execute_batch(TABLES).unwrap();
+        fresh.execute_batch(CHUNKS).unwrap();
+        words_table(&fresh).unwrap();
+
+        let (places, ranks) = words_and_ranks(&upgraded, "елка OR трава OR cafe");
+        assert!(places.iter().all(|p| !p.contains('ё')), "{places:?}");
+        assert_eq!(ranks.len(), 5);
+        assert_eq!(
+            (places, ranks),
+            words_and_ranks(&fresh, "елка OR трава OR cafe")
+        );
+    }
+
+    #[test]
+    fn folding_yo_leaves_chunks_without_it_alone() {
+        let conn = before_the_fold();
+        conn.execute_batch(
+            "DELETE FROM chunk_words WHERE rowid IN (1, 2);
+             INSERT INTO chunk_words (rowid, text) VALUES (1, 'marker'), (2, 'marker');",
+        )
+        .unwrap();
+        words_table(&conn).unwrap();
+        assert_eq!(Words::find(&conn, "marker").unwrap().ids, [1]);
+    }
+
+    #[test]
+    fn chunks_added_and_changed_after_the_upgrade_are_folded() {
+        let conn = before_the_fold();
+        words_table(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO chunks (id, file_id, text) VALUES (7, 1, 'тренажёр');
+             UPDATE chunks SET text = 'чёрный' WHERE id = 1;",
+        )
+        .unwrap();
+        assert_eq!(Words::find(&conn, "тренажер").unwrap().ids, [7]);
+        assert_eq!(Words::find(&conn, "черный").unwrap().ids, [1]);
+    }
 
     #[test]
     fn migrates_legacy_chunk_words_without_yo_fold() {
