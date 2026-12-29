@@ -786,6 +786,13 @@ impl Control {
         self.send(Job::Wake)
     }
 
+    /// An error for a config that can't be read: it doesn't say to forget anything.
+    fn remembers(&self) -> zbus::fdo::Result<bool> {
+        Config::load(&self.config)
+            .map(|c| c.remember_searches())
+            .map_err(|e| failed(format!("{e:#}")))
+    }
+
     fn is_indexed(&self, path: &str) -> zbus::fdo::Result<()> {
         match self.db.lock().and_then(|c| index::is_indexed(&c, path)) {
             Ok(true) => Ok(()),
@@ -1125,6 +1132,38 @@ impl Control {
         index::Query::removable(&db, &query).map_err(failed)
     }
 
+    /// The search window's past searches as (query, filters, saved): saved ones, then recent
+    /// ones, each newest first. `filters` is as the window wrote it.
+    fn searches(&self) -> zbus::fdo::Result<Vec<index::searches::Past>> {
+        let db = self.db.lock().map_err(failed)?;
+        past_searches(&db, self.remembers()?).map_err(failed)
+    }
+
+    /// Does nothing with `remember_searches` off.
+    fn remember_search(&self, query: String, filters: String) -> zbus::fdo::Result<()> {
+        if !self.remembers()? {
+            return Ok(());
+        }
+        let db = self.db.lock().map_err(failed)?;
+        index::searches::remember(&db, &query, &filters).map_err(failed)
+    }
+
+    fn save_search(&self, query: String, filters: String) -> zbus::fdo::Result<()> {
+        let db = self.db.lock().map_err(failed)?;
+        index::searches::save(&db, &query, &filters).map_err(failed)
+    }
+
+    /// Back among the recent ones; gone with `remember_searches` off.
+    fn unsave_search(&self, query: String) -> zbus::fdo::Result<()> {
+        let db = self.db.lock().map_err(failed)?;
+        index::searches::unsave(&db, &query).map_err(failed)
+    }
+
+    fn forget_search(&self, query: String) -> zbus::fdo::Result<()> {
+        let db = self.db.lock().map_err(failed)?;
+        index::searches::forget(&db, &query).map_err(failed)
+    }
+
     /// Open an indexed file at `line`, as KRunner's Run does.
     #[zbus(name = "Open")]
     fn open_file(&self, path: String, line: u32) -> zbus::fdo::Result<()> {
@@ -1340,6 +1379,19 @@ fn boost(hits: &mut [Hit], bonuses: &HashMap<String, f32>) {
     });
 }
 
+/// Forgets the recent ones first with `remember_searches` off, which it may have been turned
+/// while the service was stopped (pinned by
+/// `tests::with_remembering_off_only_saved_searches_are_left`).
+fn past_searches(
+    conn: &rusqlite::Connection,
+    remember: bool,
+) -> anyhow::Result<Vec<index::searches::Past>> {
+    if !remember {
+        index::searches::forget_recent(conn)?;
+    }
+    index::searches::all(conn)
+}
+
 /// `id` was opened from a result, when it is an indexed file and `rank_opened` is on.
 fn record_open(db: &Db, config: &Path, id: &str) {
     if !Config::load(config).is_ok_and(|c| c.rank_opened()) {
@@ -1532,6 +1584,18 @@ mod tests {
         boost(&mut hits, &opened);
         assert_eq!(hits[0].path, "/new.md");
         assert_eq!(describe(&hits[0]).1, "/", "no line to name");
+    }
+
+    #[test]
+    fn with_remembering_off_only_saved_searches_are_left() {
+        let dir = index::test_support::Scratch::new("past-searches");
+        let conn = dir.db();
+        index::searches::remember(&conn, "tents", "").unwrap();
+        index::searches::save(&conn, "boats", "").unwrap();
+        assert_eq!(past_searches(&conn, true).unwrap().len(), 2);
+        let saved = [("boats".to_owned(), String::new(), true)];
+        assert_eq!(past_searches(&conn, false).unwrap(), saved);
+        assert_eq!(past_searches(&conn, true).unwrap(), saved, "forgotten");
     }
 
     #[test]
