@@ -87,6 +87,11 @@ fn hold(db: &Path, h: Option<Held>) {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn forget_held(db: &Path) {
+    hold(db, None);
+}
+
 pub fn hold_in_memory(db: &Path) -> Result<()> {
     hold(db, Some(Held::Memory(Arc::new(Key::random()?))));
     Ok(())
