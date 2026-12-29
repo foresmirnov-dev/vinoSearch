@@ -47,7 +47,7 @@ Because GNOME Shell ignores `~/.local/share` for search providers, `vinosearch i
 
 ## `dev.vinosearch.Control1`
 
-`Status` reads shared worker state, `RecentFiles` and `Filters` query SQLite directly, and mutating methods enqueue work. `Search` waits for the worker if indexing or loading models, and `FileText` extracts documents on a dedicated thread. Errors return `org.freedesktop.DBus.Error.Failed`.
+`Status` reads shared worker state, `RecentFiles`, `Filters` and the past-search methods use SQLite directly, and mutating methods enqueue work. `Search` waits for the worker if indexing or loading models, and `FileText` extracts documents on a dedicated thread. Errors return `org.freedesktop.DBus.Error.Failed`.
 
 | Method | Signature | Description |
 |---|---|---|
@@ -69,6 +69,11 @@ Because GNOME Shell ignores `~/.local/share` for search providers, `vinosearch i
 | `RecentFiles` | `(u limit) → a(ssx)` | Returns up to `limit` (max 50) recent text files and documents as `(path, kind, mtime_unix)`. |
 | `Search` | `(s query, u limit) → a(ssdssux)` | Full search (max 100 per kind) returning `(path, kind, score, snippet, unit, at, mtime_unix)`. `kind` is `text`, `document`, `session`, `media`, `image`, or `code`. |
 | `Filters` | `(s query) → a(ss)` | The words of `query` that are read as [filters](using.md#filters), in order, as `(filter, query_without_it)`. The second is empty when nothing is left. |
+| `Searches` | `() → a(ssb)` | The search window's past searches as `(query, filters, saved)`: saved ones, then up to 50 recent ones, each newest first. `filters` is text the window wrote, empty for none. |
+| `RememberSearch` | `(s query, s filters) → ()` | Adds a recent search, or moves it to the top. Leaves a saved one as it is, and does nothing while `remember_searches` is off. |
+| `SaveSearch` | `(s query, s filters) → ()` | Saves a search, with these filters if it was saved already. |
+| `UnsaveSearch` | `(s query) → ()` | Makes a saved search a recent one again. |
+| `ForgetSearch` | `(s query) → ()` | Removes a search, saved or not. |
 | `Open` | `(s path, u at) → ()` | Opens an indexed file at position `at` (`0` for start; seconds for media). Fails if not indexed. |
 | `Play` | `(s path, u second) → ()` | Plays an indexed media file or a session's indexed recording from `second`. |
 | `OpenFolder` | `(s path) → ()` | Opens the parent directory of an indexed file via `xdg-open`. |
@@ -153,6 +158,7 @@ The runner polls `config.toml` periodically and applies changes live:
 | `idle_unload_minutes` | Applies on the next idle wait (`0` keeps the model loaded). |
 | `index_busy_percent` | Caps device time for background indexing (1–100, default `50`; halved on battery). |
 | `index_on_battery` | `false` pauses indexing on battery (`power_hold = "charger"`). Default `true`. |
+| `remember_searches` | `false` deletes recent searches and stops adding them; saved ones stay. Default `true`. |
 | `formats.images.enabled`, `formats.images.extensions` | Drops disabled images and scans roots for newly enabled extensions (default off). |
 | `formats.code.enabled` | Drops code when off and scans roots when enabled (default off). |
 | `formats.sessions.enabled` | Drops or scans `.vwsession` files and adds/removes vinoWhisper's session directories (default off). |

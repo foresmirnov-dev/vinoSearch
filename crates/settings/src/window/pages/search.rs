@@ -71,6 +71,19 @@ impl SettingsWindow {
                     }
                 });
         });
+
+        widgets::group_label(ui, "History");
+        widgets::group(ui, |ui| {
+            Row::new("Recent searches")
+                .help("Lists past searches in the search window. Off forgets all but saved ones.")
+                .show(ui, |ui, _| {
+                    let mut on = self.config.remember_searches();
+                    if widgets::switch(ui, &mut on, "Recent searches").changed() {
+                        self.config.remember_searches = (!on).then_some(false);
+                        changed = true;
+                    }
+                });
+        });
         changed
     }
 

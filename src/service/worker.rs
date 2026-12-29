@@ -827,6 +827,14 @@ fn run_with<E: Embed>(
     Worker::start(jobs, opts, load_model)?.run()
 }
 
+fn forget_searches_if_off(conn: &rusqlite::Connection, file: &Config) {
+    if !file.remember_searches()
+        && let Err(e) = index::searches::forget_recent(conn)
+    {
+        eprintln!("forgetting searches: {e:#}");
+    }
+}
+
 fn index_share(file: &Config) -> Result<f64> {
     config::index_share(
         file.index_busy_percent
@@ -888,6 +896,7 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
         opts.status
             .power
             .set_index_on_battery(opts.file.index_on_battery());
+        forget_searches_if_off(&conn, &opts.file);
         let purged =
             index::purge(&conn, &rules.excludes)? + index::purge_types(&conn, &rules.types)?;
         if purged > 0 {
@@ -999,6 +1008,7 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
         self.status
             .power
             .set_index_on_battery(file.index_on_battery());
+        forget_searches_if_off(&self.conn, &file);
         if Want::of(&file) != self.want {
             self.want = Want::of(&file);
             self.reencrypt(false)?;
@@ -1746,6 +1756,21 @@ mod tests {
             keep_and_the_chunk_before_the_stop
         );
         assert!(!h.status.work.pending());
+    }
+
+    #[test]
+    fn turning_remembering_off_forgets_recent_searches() {
+        let h = Harness::new("searches");
+        let conn = index::open(&h.db()).unwrap();
+        index::searches::remember(&conn, "tents", "").unwrap();
+        index::searches::save(&conn, "boats", "").unwrap();
+        h.status.pending.config(Config {
+            remember_searches: Some(false),
+            ..Config::default()
+        });
+        h.run(|_| {});
+        let left = index::searches::all(&conn).unwrap();
+        assert_eq!(left, [("boats".to_owned(), String::new(), true)]);
     }
 
     #[test]

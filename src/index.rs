@@ -18,6 +18,7 @@ mod purge;
 mod query;
 mod schema;
 pub mod seal;
+pub mod searches;
 pub(crate) mod tokens;
 mod vectors;
 mod words;
@@ -1692,7 +1693,7 @@ fn forget_root(conn: &Connection, root: &Path) -> Result<usize> {
 #[cfg(test)]
 mod pipeline_tests;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 
 #[cfg(test)]
 mod tests {
