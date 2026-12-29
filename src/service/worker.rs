@@ -35,6 +35,10 @@ const DOCS_HOLD: Duration = Duration::from_secs(60);
 /// How long a model loaded for a search that never came stays.
 const WARM_HOLD: Duration = Duration::from_secs(60);
 
+/// How often the worker re-checks the CLI indexing lock while indexing is
+/// deferred (pinned by `tests::queued_work_resumes_when_cli_indexing_lock_is_released`).
+const CLI_LOCK_POLL: Duration = Duration::from_millis(500);
+
 pub enum Job {
     /// Skipped if the reply is canceled by the time it's taken: a launcher
     /// sends one per keystroke, and has typed past it (pinned by
@@ -891,16 +895,17 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
             for r in arrived.requests {
                 self.apply_request(r)?;
             }
-            let item = if encryption::is_cli_indexing(&self.db) {
+            let cli_indexing = encryption::is_cli_indexing(&self.db);
+            let item = if cli_indexing {
                 None
             } else {
                 next_item(&self.status, &self.conn, self.rest_ready, self.media_models)
             };
             let Some(item) = item else {
-                if std::mem::take(&mut self.did_work) {
+                if !cli_indexing && !self.status.held() && std::mem::take(&mut self.did_work) {
                     finish_run(&self.status, std::mem::take(&mut self.run));
                 }
-                match self.wait_for_job() {
+                match self.wait_for_job(cli_indexing) {
                     Waited::Job(job) => self.take_job(job),
                     Waited::TimedOut => {}
                     Waited::Closed => break,
@@ -1060,8 +1065,9 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
             .map(|d| if self.unused { d.min(WARM_HOLD) } else { d })
     }
 
-    fn wait_for_job(&mut self) -> Waited {
-        if let Some(l) = self.loaded.as_mut().filter(|l| l.vectors.has_unstored()) {
+    fn wait_for_job(&mut self, cli_indexing: bool) -> Waited {
+        if !cli_indexing && let Some(l) = self.loaded.as_mut().filter(|l| l.vectors.has_unstored())
+        {
             return match self.jobs.try_recv() {
                 Ok(job) => Waited::Job(job),
                 Err(mpsc::TryRecvError::Disconnected) => Waited::Closed,
@@ -1078,7 +1084,8 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
             .filter(|_| self.loaded.is_some())
             .map(|d| self.last_job + d);
         let free_at = self.free_docs.filter(|_| self.loaded.is_some());
-        let Some(at) = unload_at.into_iter().chain(free_at).min() else {
+        let retry_at = cli_indexing.then(|| Instant::now() + CLI_LOCK_POLL);
+        let Some(at) = unload_at.into_iter().chain(free_at).chain(retry_at).min() else {
             return self.jobs.recv().map_or(Waited::Closed, Waited::Job);
         };
         match self
@@ -1087,14 +1094,17 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
         {
             Ok(job) => Waited::Job(job),
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                self.free_docs = None;
                 if Some(at) == unload_at {
+                    self.free_docs = None;
                     let after = hold.unwrap_or_default().as_secs();
                     self.unload(&format!("idle for {after}s"));
-                } else if let Some(l) = self.loaded.as_mut()
-                    && l.emb.release_documents()
-                {
-                    eprintln!("document model freed");
+                } else if Some(at) == free_at {
+                    self.free_docs = None;
+                    if let Some(l) = self.loaded.as_mut()
+                        && l.emb.release_documents()
+                    {
+                        eprintln!("document model freed");
+                    }
                 }
                 Waited::TimedOut
             }
@@ -1228,10 +1238,14 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
         let status = &self.status;
         let pace = &mut self.pace;
         let jobs = &self.jobs;
+        let db = &self.db;
         // Answers queries from the vectors as they were: a reload per file
         // would cost more than the query.
         let mut between = |conn: &rusqlite::Connection, emb: &mut E| -> Result<()> {
-            if status.held() || status.pending.generation() != applied {
+            if status.held()
+                || status.pending.generation() != applied
+                || encryption::is_cli_indexing(db)
+            {
                 return Err(Interrupted.into());
             }
             emb.set_document_share(pace.share());
@@ -2006,6 +2020,124 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(rows(), 1);
+        drop(tx);
+        worker.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn queued_work_resumes_when_cli_indexing_lock_is_released() {
+        let h = Harness::new("cli-lock-resume");
+        let conn = index::open(&h.db()).unwrap();
+        index::add_root(&conn, &h.root()).unwrap();
+        drop(conn);
+        let file = h.write("queued.md", "apples and pears\n");
+        let guard = encryption::try_hold_indexing(&h.db())
+            .unwrap()
+            .expect("lock acquired");
+        h.status.work.changed([file]);
+
+        let (tx, rx) = mpsc::channel();
+        let opts = h.options();
+        let worker = std::thread::spawn(move || run_with(rx, opts, |_| Ok(FakeEmbed::default())));
+
+        // Let the worker enter wait_for_job() with no model loaded and observe
+        // at least one poll cycle while the CLI holds the lock.
+        std::thread::sleep(CLI_LOCK_POLL + Duration::from_millis(150));
+        assert!(
+            h.indexed().is_empty(),
+            "must not index while CLI holds the lock"
+        );
+        assert!(
+            !h.status.loaded.load(Ordering::Relaxed),
+            "must not load the model while deferred"
+        );
+
+        // Release the lock without sending any Job to the worker.
+        drop(guard);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while h.indexed() != ["queued.md"] && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(h.indexed(), ["queued.md"]);
+        assert!(!h.status.work.pending());
+        drop(tx);
+        worker.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn finish_run_waits_while_cli_indexing_lock_pauses_a_run() {
+        let h = Harness::new("cli-lock-finish-run");
+        let conn = index::open(&h.db()).unwrap();
+        index::add_root(&conn, &h.root()).unwrap();
+        drop(conn);
+        let first = h.write("a.md", "apples\n");
+        let second = h.write("b.md", "pears\n");
+        *h.status.model_changed.lock().unwrap() = "reindexing".into();
+        h.status.work.changed([first]);
+
+        let (tx, rx) = mpsc::channel();
+        let opts = h.options();
+        let db = h.db();
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+        let paused_once = Arc::new(AtomicBool::new(false));
+        let worker = std::thread::spawn(move || {
+            run_with(rx, opts, move |_| {
+                let db = db.clone();
+                let locked_tx = locked_tx.clone();
+                let release_rx = release_rx.clone();
+                let paused_once = paused_once.clone();
+                Ok(FakeEmbed {
+                    on_document: Some(Box::new(move |_| {
+                        if !paused_once.swap(true, Ordering::SeqCst) {
+                            let guard = encryption::try_hold_indexing(&db)
+                                .unwrap()
+                                .expect("lock acquired");
+                            let _ = locked_tx.send(());
+                            // Keep holding the lock on a helper thread until the test releases it.
+                            let release_rx = release_rx.lock().unwrap().take().unwrap();
+                            std::thread::spawn(move || {
+                                let _ = release_rx.recv();
+                                drop(guard);
+                            });
+                        }
+                    })),
+                    ..FakeEmbed::default()
+                })
+            })
+        });
+
+        locked_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        // Wait for the worker to finish a.md and loop into the locked branch.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while h.status.indexed_files.load(Ordering::Relaxed) < 1 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(CLI_LOCK_POLL + Duration::from_millis(150));
+        assert_eq!(
+            *h.status.model_changed.lock().unwrap(),
+            "reindexing",
+            "finish_run must not clear model_changed while work is paused by the CLI lock"
+        );
+
+        h.status.work.changed([second]);
+        let _ = release_tx.send(());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while h.indexed() != ["a.md", "b.md"] && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(h.indexed(), ["a.md", "b.md"]);
+        assert_eq!(
+            h.status.indexed_files.load(Ordering::Relaxed),
+            2,
+            "run stats must continue across the CLI lock pause rather than resetting"
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !h.status.model_changed.lock().unwrap().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(h.status.model_changed.lock().unwrap().is_empty());
         drop(tx);
         worker.join().unwrap().unwrap();
     }
