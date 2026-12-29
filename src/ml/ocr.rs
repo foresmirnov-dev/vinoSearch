@@ -501,9 +501,6 @@ fn is_repetitive_noise(line: &str) -> bool {
             prev = Some(ch);
         }
     }
-    if alnums.len() >= 14 && unique * 4 < alnums.len() {
-        return true;
-    }
     let digits = alnums.iter().filter(|c| c.is_ascii_digit()).count();
     digits * 10 >= alnums.len() * 8 && alnums.len() >= 14 && unique <= 4
 }
@@ -1104,6 +1101,18 @@ mod tests {
             ("12.2026", 0.95),
             ("禁止触摸攀爬", 0.90),
             ("19,800,000 kip", 0.90),
+            (
+                "The quick answer is that the service reads the settings file each time it starts and then listens for changes to it.",
+                0.94,
+            ),
+            (
+                "When a document is updated on disk, the watcher queues the path so the background worker can refresh its text and embeddings.",
+                0.93,
+            ),
+            (
+                "После изменения файла на диске служба добавляет его в очередь индексации и обновляет сохранённые фрагменты текста в базе данных.",
+                0.92,
+            ),
         ] {
             assert!(is_text(real, score), "expected real text kept: {real}");
         }
