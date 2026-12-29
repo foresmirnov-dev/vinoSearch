@@ -11,6 +11,9 @@ use vino_ui::eframe::egui;
 use vinosearch_shared::dbus::{self, results, status};
 use zbus::{OwnedVariant, Variant};
 
+use super::Filters;
+use super::past::Past;
+
 /// What a result is, as the window groups them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -110,6 +113,13 @@ pub trait Source: Send + 'static {
     /// The filters typed in `query`; none if they can't be had, as from a
     /// runner older than this window.
     fn filters(&mut self, query: &str) -> Vec<TypedFilter>;
+    /// Past searches; none if they can't be had, as from an older runner.
+    fn past(&mut self) -> Vec<Past>;
+    /// `filters` is `Filters::to_text`. Nothing is said if it fails.
+    fn remember(&mut self, query: &str, filters: &str);
+    fn save(&mut self, query: &str, filters: &str) -> Result<(), String>;
+    fn unsave(&mut self, query: &str) -> Result<(), String>;
+    fn forget(&mut self, query: &str) -> Result<(), String>;
     /// The indexed folders, for the folder filter.
     fn roots(&mut self) -> Result<Vec<String>, String>;
     /// Open `path` at `at` (0 for the top), as KRunner opens a match.
@@ -129,6 +139,12 @@ pub enum Ask {
     Play(String, u32),
     OpenFolder(String),
     Copy(String),
+    /// List the past searches again, as each of the next four does after.
+    Past,
+    Remember(String, String),
+    Save(String, String),
+    Unsave(String),
+    Forget(String),
 }
 
 #[derive(Default)]
@@ -136,6 +152,7 @@ pub struct Answers {
     /// The latest search answered, by its number.
     pub results: Option<(u64, Result<Answer, String>)>,
     pub roots: Vec<String>,
+    pub past: Option<Vec<Past>>,
     /// Why the last action failed, until the window shows it.
     pub refused: Option<String>,
     /// Said once an action is done, until the window shows it.
@@ -162,6 +179,8 @@ impl Link {
                 }
             };
             source.prepare();
+            run(&mut source, &out, Ask::Past);
+            repaint();
             if let Ok(roots) = source.roots() {
                 out.lock().unwrap_or_else(|e| e.into_inner()).roots = roots;
                 repaint();
@@ -212,6 +231,10 @@ fn run(source: &mut impl Source, out: &Mutex<Answers>, ask: Ask) {
             .file_name()
             .map_or(path.to_owned(), |n| n.to_string_lossy().into_owned())
     };
+    let lists_past = matches!(
+        ask,
+        Ask::Past | Ask::Remember(..) | Ask::Save(..) | Ask::Unsave(_) | Ask::Forget(_)
+    );
     let (result, done) = match ask {
         Ask::Search(n, query) => {
             let answer = source.search(&query).map(|files| Answer {
@@ -228,10 +251,22 @@ fn run(source: &mut impl Source, out: &Mutex<Answers>, ask: Ask) {
             let done = format!("Copied {}", name(&path));
             (source.copy(&path), Some(done))
         }
+        Ask::Past => (Ok(()), None),
+        Ask::Remember(query, filters) => {
+            source.remember(&query, &filters);
+            (Ok(()), None)
+        }
+        Ask::Save(query, filters) => (source.save(&query, &filters), None),
+        Ask::Unsave(query) => (source.unsave(&query), None),
+        Ask::Forget(query) => (source.forget(&query), None),
     };
+    let past = lists_past.then(|| source.past());
     let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
+    if past.is_some() {
+        out.past = past;
+    }
     match result {
-        Ok(()) => out.done = done,
+        Ok(()) => out.done = done.or(out.done.take()),
         Err(e) => out.refused = Some(e),
     }
 }
@@ -329,6 +364,36 @@ impl Source for Runner {
                 query_without,
             })
             .collect()
+    }
+
+    fn past(&mut self) -> Vec<Past> {
+        let past: zbus::Result<Vec<(String, String, bool)>> = self.invoke("Searches", &());
+        let past = past.unwrap_or_default().into_iter();
+        past.map(|(query, filters, saved)| Past {
+            query,
+            filters: Filters::from_text(&filters),
+            saved,
+        })
+        .collect()
+    }
+
+    fn remember(&mut self, query: &str, filters: &str) {
+        let _: zbus::Result<()> = self.invoke("RememberSearch", &(query, filters));
+    }
+
+    fn save(&mut self, query: &str, filters: &str) -> Result<(), String> {
+        let done: zbus::Result<()> = self.invoke("SaveSearch", &(query, filters));
+        done.map_err(|e| self.explain(e))
+    }
+
+    fn unsave(&mut self, query: &str) -> Result<(), String> {
+        let done: zbus::Result<()> = self.invoke("UnsaveSearch", &(query,));
+        done.map_err(|e| self.explain(e))
+    }
+
+    fn forget(&mut self, query: &str) -> Result<(), String> {
+        let done: zbus::Result<()> = self.invoke("ForgetSearch", &(query,));
+        done.map_err(|e| self.explain(e))
     }
 
     fn roots(&mut self) -> Result<Vec<String>, String> {
