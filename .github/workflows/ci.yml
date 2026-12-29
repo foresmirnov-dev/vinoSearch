@@ -198,6 +198,8 @@ jobs:
       - run: command -v ovfetch || cargo install --locked ovfetch --version "=${{ steps.pins.outputs.ovfetch }}"
       - run: scripts/install-runtime.sh
       - run: cargo build --locked
+      # Loads the real OpenVINO and compiles a probe; exits 1 on a FAIL.
+      - run: target/debug/vinosearch --device CPU doctor
       - run: target/debug/vinosearch fetch-model
       - run: scripts/make-testbed.sh "$RUNNER_TEMP/testbed"
       - run: target/debug/vinosearch --device CPU eval "$RUNNER_TEMP/testbed"
