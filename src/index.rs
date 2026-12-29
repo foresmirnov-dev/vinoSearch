@@ -1497,12 +1497,28 @@ pub fn indexable(entry: &walkdir::DirEntry, types: &FileTypes) -> Option<(Kind, 
 /// Paths under `root` the index is behind on: new, changed, gone, excluded or
 /// no longer wanted. Needs no model (pinned by
 /// `tests::stale_finds_new_changed_and_gone_files`).
+#[cfg(test)]
 pub fn stale(
     conn: &Connection,
     root: &Path,
     ex: &Excludes,
     types: &FileTypes,
 ) -> Result<Vec<PathBuf>> {
+    Ok(stale_with_mtime(conn, root, ex, types)?
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect())
+}
+
+/// Like `stale`, paired with each file's mtime in Unix seconds (or `i64::MAX`
+/// for deleted / no-longer-indexable paths so removals drain first without
+/// loading a model).
+pub fn stale_with_mtime(
+    conn: &Connection,
+    root: &Path,
+    ex: &Excludes,
+    types: &FileTypes,
+) -> Result<Vec<(PathBuf, i64)>> {
     let mut known = stamps_under(conn, root)?;
     let mut out = Vec::new();
     for entry in walk(root, ex).filter(|e| e.file_type().is_file()) {
@@ -1511,15 +1527,16 @@ pub fn stale(
         let was = known.remove(key);
         let Some((_, meta)) = indexable(&entry, types) else {
             if was.is_some() {
-                out.push(path.to_path_buf());
+                out.push((path.to_path_buf(), i64::MAX));
             }
             continue;
         };
-        if was != stamp_of(&meta) {
-            out.push(path.to_path_buf());
+        let stamp = stamp_of(&meta);
+        if was != stamp {
+            out.push((path.to_path_buf(), stamp.map_or(0, |(mtime, _)| mtime)));
         }
     }
-    out.extend(known.into_keys().map(PathBuf::from));
+    out.extend(known.into_keys().map(|p| (PathBuf::from(p), i64::MAX)));
     Ok(out)
 }
 
