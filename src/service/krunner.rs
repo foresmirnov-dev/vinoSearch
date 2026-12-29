@@ -18,7 +18,7 @@ use crate::service::worker::{self, Job, Options, Request, Status};
 use anyhow::{Context, Result, bail};
 use futures_channel::oneshot;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -786,6 +786,13 @@ impl Control {
         self.send(Job::Wake)
     }
 
+    /// An error for a config that can't be read: it doesn't say to forget anything.
+    fn remembers(&self) -> zbus::fdo::Result<bool> {
+        Config::load(&self.config)
+            .map(|c| c.remember_searches())
+            .map_err(|e| failed(format!("{e:#}")))
+    }
+
     fn is_indexed(&self, path: &str) -> zbus::fdo::Result<()> {
         match self.db.lock().and_then(|c| index::is_indexed(&c, path)) {
             Ok(true) => Ok(()),
@@ -1125,6 +1132,38 @@ impl Control {
         index::Query::removable(&db, &query).map_err(failed)
     }
 
+    /// The search window's past searches as (query, filters, saved): saved ones, then recent
+    /// ones, each newest first. `filters` is as the window wrote it.
+    fn searches(&self) -> zbus::fdo::Result<Vec<index::searches::Past>> {
+        let db = self.db.lock().map_err(failed)?;
+        past_searches(&db, self.remembers()?).map_err(failed)
+    }
+
+    /// Does nothing with `remember_searches` off.
+    fn remember_search(&self, query: String, filters: String) -> zbus::fdo::Result<()> {
+        if !self.remembers()? {
+            return Ok(());
+        }
+        let db = self.db.lock().map_err(failed)?;
+        index::searches::remember(&db, &query, &filters).map_err(failed)
+    }
+
+    fn save_search(&self, query: String, filters: String) -> zbus::fdo::Result<()> {
+        let db = self.db.lock().map_err(failed)?;
+        index::searches::save(&db, &query, &filters).map_err(failed)
+    }
+
+    /// Back among the recent ones; gone with `remember_searches` off.
+    fn unsave_search(&self, query: String) -> zbus::fdo::Result<()> {
+        let db = self.db.lock().map_err(failed)?;
+        index::searches::unsave(&db, &query).map_err(failed)
+    }
+
+    fn forget_search(&self, query: String) -> zbus::fdo::Result<()> {
+        let db = self.db.lock().map_err(failed)?;
+        index::searches::forget(&db, &query).map_err(failed)
+    }
+
     /// Open an indexed file at `line`, as KRunner's Run does.
     #[zbus(name = "Open")]
     fn open_file(&self, path: String, line: u32) -> zbus::fdo::Result<()> {
@@ -1267,15 +1306,30 @@ fn disk_bytes(path: &Path) -> u64 {
 /// below the best of the others, results::far_below), then code (only on its own,
 /// for `code:`). Near-duplicate images are one result.
 pub(crate) fn per_file(hits: Vec<Hit>, floors: Floors) -> Vec<Hit> {
-    let mut seen = HashSet::new();
-    let mut groups: [Vec<Hit>; 6] = Default::default();
+    let mut best_by_path: HashMap<String, usize> = HashMap::new();
+    let mut kept_hits: Vec<Hit> = Vec::new();
     for h in hits {
-        if h.score < floors.of(&h) || !seen.insert(h.path.clone()) {
+        if h.score < floors.of(&h) {
             continue;
         }
-        groups[group(h.kind)].push(h);
+        if let Some(&idx) = best_by_path.get(&h.path) {
+            if h.score > kept_hits[idx].score {
+                kept_hits[idx] = h;
+            }
+        } else {
+            best_by_path.insert(h.path.clone(), kept_hits.len());
+            kept_hits.push(h);
+        }
     }
-    // Before the cut, so a burst folded into one leaves room for others.
+    let mut groups: [Vec<Hit>; 6] = Default::default();
+    for h in kept_hits {
+        groups[result_group(&h)].push(h);
+    }
+    // Before the cut, so higher-scoring visual matches beat lower OCR hits
+    // that arrived earlier from Kind::Document, and a burst folds cleanly.
+    for group in &mut groups {
+        group.sort_by(|a, b| b.score.total_cmp(&a.score));
+    }
     groups[IMAGES] = crate::search::dupes::collapse(std::mem::take(&mut groups[IMAGES]));
     for group in &mut groups {
         group.truncate(RESULTS);
@@ -1286,6 +1340,15 @@ pub(crate) fn per_file(hits: Vec<Hit>, floors: Floors) -> Vec<Hit> {
 }
 
 const IMAGES: usize = 4;
+
+/// Where a hit is listed: OCR text read from an image belongs with images,
+/// not documents, so it shares the Images cap and duplicate collapsing.
+fn result_group(hit: &Hit) -> usize {
+    if hit.kind == Kind::Document && !crate::extract::is_document(Path::new(&hit.path)) {
+        return IMAGES;
+    }
+    group(hit.kind)
+}
 
 /// Where a kind's results are listed: text, documents, sessions, media, images, code.
 fn group(kind: Kind) -> usize {
@@ -1334,10 +1397,23 @@ fn boost(hits: &mut [Hit], bonuses: &HashMap<String, f32>) {
         }
     }
     hits.sort_by(|a, b| {
-        group(a.kind)
-            .cmp(&group(b.kind))
+        result_group(a)
+            .cmp(&result_group(b))
             .then(b.score.total_cmp(&a.score))
     });
+}
+
+/// Forgets the recent ones first with `remember_searches` off, which it may have been turned
+/// while the service was stopped (pinned by
+/// `tests::with_remembering_off_only_saved_searches_are_left`).
+fn past_searches(
+    conn: &rusqlite::Connection,
+    remember: bool,
+) -> anyhow::Result<Vec<index::searches::Past>> {
+    if !remember {
+        index::searches::forget_recent(conn)?;
+    }
+    index::searches::all(conn)
 }
 
 /// `id` was opened from a result, when it is an indexed file and `rank_opened` is on.
@@ -1532,6 +1608,18 @@ mod tests {
         boost(&mut hits, &opened);
         assert_eq!(hits[0].path, "/new.md");
         assert_eq!(describe(&hits[0]).1, "/", "no line to name");
+    }
+
+    #[test]
+    fn with_remembering_off_only_saved_searches_are_left() {
+        let dir = index::test_support::Scratch::new("past-searches");
+        let conn = dir.db();
+        index::searches::remember(&conn, "tents", "").unwrap();
+        index::searches::save(&conn, "boats", "").unwrap();
+        assert_eq!(past_searches(&conn, true).unwrap().len(), 2);
+        let saved = [("boats".to_owned(), String::new(), true)];
+        assert_eq!(past_searches(&conn, false).unwrap(), saved);
+        assert_eq!(past_searches(&conn, true).unwrap(), saved, "forgotten");
     }
 
     #[test]
@@ -1732,6 +1820,61 @@ mod tests {
 
     fn paths(hits: Vec<Hit>) -> Vec<String> {
         per_file(hits, FLOORS).into_iter().map(|h| h.path).collect()
+    }
+
+    #[test]
+    fn ocr_hits_from_images_are_grouped_with_images() {
+        let ocr = hit(Kind::Document, 0.72, "/photos/sign.jpg");
+        let pdf = hit(Kind::Document, 0.71, "/docs/report.pdf");
+        assert_eq!(result_group(&ocr), IMAGES);
+        assert_eq!(result_group(&pdf), 1);
+    }
+
+    #[test]
+    fn stronger_image_hit_outranks_weaker_ocr_hit_in_same_group() {
+        let hits = vec![
+            hit(Kind::Document, 0.69, "/photos/ocr_weak.jpg"),
+            hit(Kind::Image, 0.72, "/photos/visual_strong.jpg"),
+        ];
+        assert_eq!(
+            paths(hits),
+            ["/photos/visual_strong.jpg", "/photos/ocr_weak.jpg"]
+        );
+    }
+
+    #[test]
+    fn boost_keeps_image_ocr_hits_in_images_group() {
+        let mut hits = vec![
+            hit(Kind::Document, 0.75, "/docs/report.pdf"),
+            hit(Kind::Media, 0.70, "/videos/clip.mp4"),
+            hit(Kind::Image, 0.80, "/photos/visual.jpg"),
+            hit(Kind::Document, 0.85, "/photos/sign.jpg"),
+        ];
+        let bonuses = HashMap::from([("/docs/report.pdf".to_owned(), 0.02)]);
+        boost(&mut hits, &bonuses);
+        let order: Vec<&str> = hits.iter().map(|h| h.path.as_str()).collect();
+        assert_eq!(
+            order,
+            [
+                "/docs/report.pdf",
+                "/videos/clip.mp4",
+                "/photos/sign.jpg",
+                "/photos/visual.jpg",
+            ],
+            "re-sorting after boosting an opened file must keep image OCR hits under Images"
+        );
+    }
+
+    #[test]
+    fn per_file_keeps_stronger_visual_hit_over_weaker_ocr_hit_for_same_path() {
+        let hits = vec![
+            hit(Kind::Document, 0.69, "/photos/temple.jpg"),
+            hit(Kind::Image, 0.88, "/photos/temple.jpg"),
+        ];
+        let out = per_file(hits, FLOORS);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].kind, Kind::Image);
+        assert!((out[0].score - 0.88).abs() < 1e-6);
     }
 
     #[test]

@@ -133,7 +133,7 @@ impl State {
 
     fn check(&self, conn: &rusqlite::Connection, jobs: &mpsc::Sender<Job>, root: &Path) {
         let t0 = Instant::now();
-        match index::stale(conn, root, &self.excludes, &self.types) {
+        match index::stale_with_mtime(conn, root, &self.excludes, &self.types) {
             Ok(paths) if !paths.is_empty() => {
                 eprintln!(
                     "{}: {} paths changed while unwatched (checked in {:.1} s)",
@@ -141,7 +141,7 @@ impl State {
                     paths.len(),
                     t0.elapsed().as_secs_f64()
                 );
-                self.status.work.found(paths);
+                self.status.work.found_with_mtime(paths);
                 let _ = jobs.send(Job::Wake);
             }
             Ok(_) => {}

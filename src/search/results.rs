@@ -3,7 +3,7 @@
 //! to `results::MAX` and filters them itself.
 
 use crate::index::{Hit, Kind};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 use vinosearch_shared::dbus::results;
@@ -81,12 +81,23 @@ pub fn drop_far_below(hits: &mut Vec<Hit>) {
 /// sessions, then audio and video, then images, best first within each,
 /// less those [`drop_far_below`] leaves out.
 pub fn every_file(hits: Vec<Hit>, floor: impl Fn(&Hit) -> f32, limit: usize) -> Vec<Hit> {
-    let mut seen = HashSet::new();
-    let mut groups: [Vec<Hit>; 6] = Default::default();
+    let mut best_by_path: HashMap<String, usize> = HashMap::new();
+    let mut kept_hits: Vec<Hit> = Vec::new();
     for h in hits {
-        if h.score < floor(&h) || !seen.insert(h.path.clone()) {
+        if h.score < floor(&h) {
             continue;
         }
+        if let Some(&idx) = best_by_path.get(&h.path) {
+            if h.score > kept_hits[idx].score {
+                kept_hits[idx] = h;
+            }
+        } else {
+            best_by_path.insert(h.path.clone(), kept_hits.len());
+            kept_hits.push(h);
+        }
+    }
+    let mut groups: [Vec<Hit>; 6] = Default::default();
+    for h in kept_hits {
         let group = &mut groups[match kind(&h) {
             results::TEXT => 0,
             results::DOCUMENT => 1,
@@ -288,5 +299,17 @@ mod tests {
         type AsTuple = (String, String, f64, String, String, u32, i64);
         assert_eq!(Found::SIGNATURE.to_string(), "(ssdssux)");
         assert_eq!(Found::SIGNATURE, AsTuple::SIGNATURE);
+    }
+
+    #[test]
+    fn every_file_keeps_stronger_visual_hit_over_weaker_ocr_hit() {
+        let hits = vec![
+            hit(Kind::Document, 0.69, "/temple.jpg"),
+            hit(Kind::Image, 0.88, "/temple.jpg"),
+        ];
+        let out = every_file(hits, |_| 0.65, 5);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].kind, Kind::Image);
+        assert!((out[0].score - 0.88).abs() < 1e-6);
     }
 }
