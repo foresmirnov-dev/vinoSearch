@@ -369,6 +369,12 @@ const FILE_NAME: &str = "substr(f.path, length(rtrim(f.path, replace(f.path, '/'
 /// creates it, so two connections opening it at once can't both fill it. The
 /// table and its triggers come into being together, so with the table there
 /// is nothing to do, and no write lock to wait for.
+/// Fold Cyrillic `ё`/`Ё` to `е` for FTS5 indexing because `unicode61 remove_diacritics 2`
+/// leaves `ё` distinct from `е` (pinned by `tests::migrates_legacy_chunk_words_without_yo_fold`).
+fn fold_yo(expr: &str) -> String {
+    format!("replace(replace({expr}, 'ё', 'е'), 'Ё', 'Е')")
+}
+
 fn words_table(conn: &Connection) -> Result<()> {
     let has = |c: &Connection| -> rusqlite::Result<bool> {
         c.query_row(
@@ -377,41 +383,87 @@ fn words_table(conn: &Connection) -> Result<()> {
             |r| r.get(0),
         )
     };
-    if has(conn)? {
+    let has_yo_fold = |c: &Connection| -> rusqlite::Result<bool> {
+        c.query_row(
+            "SELECT count(*) FROM sqlite_master
+             WHERE type = 'trigger' AND name = 'chunk_words_insert'
+               AND sql LIKE '%''ё''%'",
+            [],
+            |r| r.get(0),
+        )
+    };
+    if has(conn)? && has_yo_fold(conn)? {
         return Ok(());
     }
     conn.busy_timeout(UPGRADE_WAIT)?;
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
-    let had = has(&tx)?;
-    tx.execute_batch(&format!(
-        "CREATE VIRTUAL TABLE IF NOT EXISTS chunk_words USING fts5(
-             name, text, content = '', contentless_delete = 1,
-             tokenize = 'unicode61 remove_diacritics 2'
-         );
-         CREATE TRIGGER IF NOT EXISTS chunk_words_insert AFTER INSERT ON chunks
-         BEGIN
+    let already_folded = has(&tx)? && has_yo_fold(&tx)?;
+    if !already_folded {
+        let name_sql = fold_yo(FILE_NAME);
+        let text_sql = fold_yo("NEW.text");
+        let backfill_text = fold_yo("c.text");
+        tx.execute_batch(&format!(
+            "DROP TRIGGER IF EXISTS chunk_words_insert;
+             DROP TRIGGER IF EXISTS chunk_words_delete;
+             DROP TRIGGER IF EXISTS chunk_words_update;
+             DROP TABLE IF EXISTS chunk_words;
+             CREATE VIRTUAL TABLE chunk_words USING fts5(
+                 name, text, content = '', contentless_delete = 1,
+                 tokenize = 'unicode61 remove_diacritics 2'
+             );
+             CREATE TRIGGER chunk_words_insert AFTER INSERT ON chunks
+             BEGIN
+                 INSERT INTO chunk_words (rowid, name, text)
+                 SELECT NEW.id, {name_sql}, {text_sql} FROM files f WHERE f.id = NEW.file_id;
+             END;
+             CREATE TRIGGER chunk_words_delete AFTER DELETE ON chunks
+             BEGIN DELETE FROM chunk_words WHERE rowid = OLD.id; END;
+             CREATE TRIGGER chunk_words_update AFTER UPDATE OF file_id, text ON chunks
+             BEGIN
+                 DELETE FROM chunk_words WHERE rowid = OLD.id;
+                 INSERT INTO chunk_words (rowid, name, text)
+                 SELECT NEW.id, {name_sql}, {text_sql} FROM files f WHERE f.id = NEW.file_id;
+             END;
              INSERT INTO chunk_words (rowid, name, text)
-             SELECT NEW.id, {FILE_NAME}, NEW.text FROM files f WHERE f.id = NEW.file_id;
-         END;
-         CREATE TRIGGER IF NOT EXISTS chunk_words_delete AFTER DELETE ON chunks
-         BEGIN DELETE FROM chunk_words WHERE rowid = OLD.id; END;
-         CREATE TRIGGER IF NOT EXISTS chunk_words_update AFTER UPDATE OF file_id, text ON chunks
-         BEGIN
-             DELETE FROM chunk_words WHERE rowid = OLD.id;
-             INSERT INTO chunk_words (rowid, name, text)
-             SELECT NEW.id, {FILE_NAME}, NEW.text FROM files f WHERE f.id = NEW.file_id;
-         END;"
-    ))?;
-    if !had {
-        tx.execute(
-            &format!(
-                "INSERT INTO chunk_words (rowid, name, text)
-                 SELECT c.id, {FILE_NAME}, c.text FROM chunks c JOIN files f ON f.id = c.file_id"
-            ),
-            [],
-        )?;
+             SELECT c.id, {name_sql}, {backfill_text} FROM chunks c JOIN files f ON f.id = c.file_id;"
+        ))?;
     }
     tx.commit()?;
     conn.busy_timeout(BUSY_WAIT)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::words::Words;
+
+    #[test]
+    fn migrates_legacy_chunk_words_without_yo_fold() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE files (id INTEGER PRIMARY KEY, path TEXT NOT NULL, mtime INTEGER NOT NULL, size INTEGER NOT NULL, sha256 BLOB);
+             CREATE TABLE chunks (id INTEGER PRIMARY KEY, file_id INTEGER NOT NULL, kind INTEGER NOT NULL, line INTEGER NOT NULL, text TEXT NOT NULL, embedding BLOB);
+             CREATE VIRTUAL TABLE chunk_words USING fts5(
+                 name, text, content = '', contentless_delete = 1,
+                 tokenize = 'unicode61 remove_diacritics 2'
+             );
+             CREATE TRIGGER chunk_words_insert AFTER INSERT ON chunks
+             BEGIN
+                 INSERT INTO chunk_words (rowid, name, text)
+                 SELECT NEW.id, substr(f.path, length(rtrim(f.path, replace(f.path, '/', ''))) + 1), NEW.text
+                 FROM files f WHERE f.id = NEW.file_id;
+             END;
+             INSERT INTO files (id, path, mtime, size) VALUES (1, '/docs/ёлка.md', 0, 10);
+             INSERT INTO chunks (id, file_id, kind, line, text) VALUES (1, 1, 0, 1, 'зелёная ёлка');",
+        )
+        .unwrap();
+
+        words_table(&conn).unwrap();
+
+        let by_ye = Words::find(&conn, "елка").expect("should match after ё->е migration");
+        assert!(by_ye.ids.contains(&1));
+        let by_yo = Words::find(&conn, "ёлка").expect("should also match original ё");
+        assert!(by_yo.ids.contains(&1));
+    }
 }
