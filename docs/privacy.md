@@ -9,6 +9,8 @@ The only network requests vinoSearch makes are for downloading models and the Op
 
 The index is stored in SQLite at `~/.local/share/vinosearch/index.sqlite`, restricted to your user. Because vector embeddings can be partially inverted back to source text, treat the index with the same sensitivity as the indexed files. It also caches the text OCR read from images and scanned pages, which can outlive a deleted file by up to 30 days, and which files you opened from results (up to 2,000 paths, unless `rank_opened` is off).
 
+It also keeps your last 50 searches from the search window, and the ones you saved. Turn off **Recent searches** on the **Search** page to delete the recent ones and stop adding more. Saved ones stay until you remove them. Searches from KRunner, GNOME Shell and the CLI are not kept.
+
 ## Encryption at rest
 
 Index encryption is optional and disabled by default. Enable it on the **Security** page in settings, or set `enabled = true` under `[encryption]` in `config.toml`.
