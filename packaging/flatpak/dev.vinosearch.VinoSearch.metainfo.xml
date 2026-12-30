@@ -20,6 +20,17 @@
   <!-- Newest first, one per release: software centres and vinoPilot read
        the installed version from here. release.yml checks the tag has its line. -->
   <releases>
+    <release version="20.0.0" date="2026-12-30">
+      <description>
+        <ul>
+          <li>Filter by type, size, date, length and folder in the search itself, such as "pdfs from last week over 5 mb"</li>
+          <li>Recent and saved searches, and filters shown as chips you can remove</li>
+          <li>Optional update reminders and automatic updates, both off by default</li>
+          <li>An Appearance page with Light, Dark and System themes</li>
+          <li>Better image text results and Cyrillic search, and newest files are indexed first</li>
+        </ul>
+      </description>
+    </release>
     <release version="19.0.0" date="2026-12-25">
       <description>
         <ul>
