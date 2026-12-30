@@ -42,7 +42,7 @@ impl SettingsWindow {
                     }
                 });
             Row::new("Documents")
-                .help("PDF, Office, EPUB, subtitles, and CSV.")
+                .help("PDF, Office, EPUB, subtitles, CSV, and Jupyter notebooks.")
                 .show(ui, |ui, _| {
                     let mut on = self.config.formats.documents_enabled();
                     if widgets::switch(ui, &mut on, "Index documents").changed() {

@@ -277,7 +277,14 @@ pub fn unwanted(text: &str) -> Option<&'static str> {
         Some("generated")
     } else if minified(text) {
         Some("minified")
-    } else if private_key(text) {
+    } else {
+        unsafe_to_keep(text)
+    }
+}
+
+/// Why `text` has no place in an index in any format.
+pub fn unsafe_to_keep(text: &str) -> Option<&'static str> {
+    if private_key(text) {
         Some("holds a private key")
     } else if token(text) {
         Some("holds an API token")
