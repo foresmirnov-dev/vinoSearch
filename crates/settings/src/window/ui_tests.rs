@@ -1260,3 +1260,27 @@ fn theme_mode_switches_and_saves_on_appearance_page() {
     assert_eq!(h.state().config.theme(), "system");
     assert_eq!(Config::load(&config).unwrap().theme, None);
 }
+
+#[test]
+fn appearance_and_about_are_pinned_to_the_bottom_of_the_sidebar() {
+    let (w, _requests) = window(Page::Index, "sidebar-foot");
+    let h = harness(w, TALL, Theme::Dark);
+    h.get_by_role_and_label(Role::TabList, "Pages");
+    h.get_by_role_and_label(Role::TabList, "App");
+    let integration = h.get_by_role_and_label(Role::Tab, "Integration").rect();
+    let appearance = h.get_by_role_and_label(Role::Tab, "Appearance").rect();
+    let about = h.get_by_role_and_label(Role::Tab, "About").rect();
+    assert!(
+        appearance.top() > integration.bottom() + 40.0,
+        "Appearance ({appearance:?}) should sit pinned below Integration ({integration:?})"
+    );
+    assert!(
+        about.top() >= appearance.bottom(),
+        "About ({about:?}) should sit below Appearance ({appearance:?})"
+    );
+    assert!(
+        TALL[1] - about.bottom() < 32.0,
+        "About ({about:?}) should sit near the bottom of the sidebar ({})",
+        TALL[1]
+    );
+}
