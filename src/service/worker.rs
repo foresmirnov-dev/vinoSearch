@@ -21,7 +21,8 @@ use crate::ml::embed::Embed;
 use crate::service::sched;
 use anyhow::{Result, anyhow, bail};
 use futures_channel::oneshot;
-use std::collections::BTreeSet;
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -161,7 +162,16 @@ pub struct Work(Mutex<Set>);
 struct Set {
     changes: BTreeSet<PathBuf>,
     roots: Vec<PathBuf>,
-    stale: BTreeSet<PathBuf>,
+    stale_by_path: HashMap<PathBuf, i64>,
+    stale_order: BTreeSet<(Reverse<i64>, PathBuf)>,
+}
+
+fn path_mtime(path: &Path) -> i64 {
+    std::fs::symlink_metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(i64::MAX, |d| d.as_secs() as i64)
 }
 
 #[derive(Debug, PartialEq)]
@@ -176,17 +186,34 @@ impl Work {
     pub fn changed(&self, paths: impl IntoIterator<Item = PathBuf>) {
         let mut s = self.0.lock().unwrap();
         for p in paths {
-            s.stale.remove(&p);
+            if let Some(old) = s.stale_by_path.remove(&p) {
+                s.stale_order.remove(&(Reverse(old), p.clone()));
+            }
             s.changes.insert(p);
         }
     }
 
     pub fn found(&self, paths: impl IntoIterator<Item = PathBuf>) {
+        let items: Vec<(PathBuf, i64)> = paths
+            .into_iter()
+            .map(|p| {
+                let mtime = path_mtime(&p);
+                (p, mtime)
+            })
+            .collect();
+        self.found_with_mtime(items);
+    }
+
+    pub fn found_with_mtime(&self, items: impl IntoIterator<Item = (PathBuf, i64)>) {
         let mut s = self.0.lock().unwrap();
-        for p in paths {
-            if !s.changes.contains(&p) {
-                s.stale.insert(p);
+        for (p, mtime) in items {
+            if s.changes.contains(&p) || s.stale_by_path.get(&p) == Some(&mtime) {
+                continue;
             }
+            if let Some(old) = s.stale_by_path.insert(p.clone(), mtime) {
+                s.stale_order.remove(&(Reverse(old), p.clone()));
+            }
+            s.stale_order.insert((Reverse(mtime), p));
         }
     }
 
@@ -206,10 +233,12 @@ impl Work {
         if roots_only {
             return None;
         }
-        s.changes
-            .pop_first()
-            .or_else(|| s.stale.pop_first())
-            .map(Item::Check)
+        if let Some(p) = s.changes.pop_first() {
+            return Some(Item::Check(p));
+        }
+        let (_, p) = s.stale_order.pop_first()?;
+        s.stale_by_path.remove(&p);
+        Some(Item::Check(p))
     }
 
     /// Drop a forgotten root: a Reindex of it still waiting would make it a root
@@ -219,12 +248,22 @@ impl Work {
         s.roots.retain(|r| r != root);
         let covered = |p: &PathBuf| !p.starts_with(root) || roots.iter().any(|r| p.starts_with(r));
         s.changes.retain(covered);
-        s.stale.retain(covered);
+        let mut dropped = Vec::new();
+        s.stale_by_path.retain(|p, mtime| {
+            let keep = covered(p);
+            if !keep {
+                dropped.push((Reverse(*mtime), p.clone()));
+            }
+            keep
+        });
+        for key in dropped {
+            s.stale_order.remove(&key);
+        }
     }
 
     pub fn pending(&self) -> bool {
         let s = self.0.lock().unwrap();
-        !(s.changes.is_empty() && s.roots.is_empty() && s.stale.is_empty())
+        !(s.changes.is_empty() && s.roots.is_empty() && s.stale_order.is_empty())
     }
 }
 
@@ -403,19 +442,57 @@ fn apply_encryption(status: &Status, db: &Path, want: Want, rekey: bool, sealer:
 
 const KEY_RETRY: Duration = Duration::from_secs(30);
 
+/// Wait up to `retry` for an encryption request or stop signal, answering
+/// searches with empty results while the index's key is unavailable.
+fn wait_key_retry(
+    jobs: &mpsc::Receiver<Job>,
+    status: &Status,
+    retry: Duration,
+) -> Result<Option<Want>> {
+    let until = Instant::now() + retry;
+    while let Some(left) = until.checked_duration_since(Instant::now()) {
+        match jobs.recv_timeout(left) {
+            Ok(Job::Match { reply, .. }) => {
+                let _ = reply.send(Vec::new());
+            }
+            Ok(Job::Warm) => {}
+            Ok(Job::Wake | Job::Retry) => {
+                if let Some(w) = status.pending.take_encryption() {
+                    return Ok(Some(w));
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => break,
+            Err(mpsc::RecvTimeoutError::Disconnected) => bail!("the runner is stopping"),
+        }
+    }
+    Ok(None)
+}
+
 /// A key that can't be had yet: ask once with a prompt (bounded by
-/// `seal::PROMPT_WAIT`), then quietly every `KEY_RETRY`, and with a prompt
-/// whenever ApplyEncryption asks. Queries find nothing meanwhile; Status says
-/// why (`seal_waiting`).
+/// `seal::PROMPT_WAIT`) when `prompt_first`, then quietly every `retry`, and
+/// with a prompt whenever ApplyEncryption asks. Queries find nothing meanwhile;
+/// Status says why (`seal_waiting`).
 fn wait_for_key(
     jobs: &mpsc::Receiver<Job>,
     status: &Status,
     db: &Path,
     want: &mut Want,
+    sealer: &Sealer,
+    retry: Duration,
+    prompt_first: bool,
 ) -> Result<rusqlite::Connection> {
-    let sealer = Sealer::default();
-    let mut ask = Some(sealer.clone());
+    let mut ask = prompt_first.then(|| sealer.clone());
+    let mut wait_first = !prompt_first;
     loop {
+        if std::mem::take(&mut wait_first) {
+            if let Some(w) = status.pending.take_encryption() {
+                *want = w;
+                ask = Some(sealer.asked());
+            } else if let Some(w) = wait_key_retry(jobs, status, retry)? {
+                *want = w;
+                ask = Some(sealer.asked());
+            }
+        }
         if let Some(w) = status.pending.take_encryption() {
             *want = w;
             ask = Some(sealer.asked());
@@ -448,23 +525,9 @@ fn wait_for_key(
             Err(e) if seal::is_unavailable(&e) => {}
             Err(e) => return Err(e),
         }
-        let until = Instant::now() + KEY_RETRY;
-        while let Some(left) = until.checked_duration_since(Instant::now()) {
-            match jobs.recv_timeout(left) {
-                Ok(Job::Match { reply, .. }) => {
-                    let _ = reply.send(Vec::new());
-                }
-                Ok(Job::Warm) => {}
-                Ok(Job::Wake | Job::Retry) => {
-                    if let Some(w) = status.pending.take_encryption() {
-                        *want = w;
-                        ask = Some(sealer.asked());
-                        break;
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => break,
-                Err(mpsc::RecvTimeoutError::Disconnected) => bail!("the runner is stopping"),
-            }
+        if let Some(w) = wait_key_retry(jobs, status, retry)? {
+            *want = w;
+            ask = Some(sealer.asked());
         }
     }
 }
@@ -572,7 +635,7 @@ fn check_unread(
         return Ok(true);
     }
     if index::is_real_dir(path) {
-        work.found(index::stale(conn, path, ex, types)?);
+        work.found_with_mtime(index::stale_with_mtime(conn, path, ex, types)?);
         return Ok(true);
     }
     if index::settled_unread(conn, path, types)?.is_some() {
@@ -618,13 +681,13 @@ fn register_root(
     db: &Path,
     root: &Path,
     rules: &Rules,
-) -> Result<Vec<PathBuf>> {
+) -> Result<Vec<(PathBuf, i64)>> {
     let root = index::resolve_root(root, &rules.excludes)?;
     index::add_root(conn, &root)?;
     if let Err(e) = encryption::save_roots(db, conn) {
         eprintln!("saving the folder list: {e:#}");
     }
-    index::stale(conn, &root, &rules.excludes, &rules.types)
+    index::stale_with_mtime(conn, &root, &rules.excludes, &rules.types)
 }
 
 /// Best `k` chunks of each kind for `query`, text first, or of code alone for
@@ -739,23 +802,6 @@ fn finish_run(status: &Status, run: index::Stats) {
     }
 }
 
-fn reencrypt<E: Embed>(
-    status: &Status,
-    db: &Path,
-    conn: &mut rusqlite::Connection,
-    loaded: &mut Option<Loaded<E>>,
-    want: Want,
-    rekey: bool,
-) -> Result<()> {
-    *conn = rusqlite::Connection::open_in_memory()?;
-    apply_encryption(status, db, want, rekey, &Sealer::default().asked());
-    *conn = index::open(db)?;
-    if let Some(l) = loaded.as_mut() {
-        l.vectors = Vectors::load(conn)?;
-    }
-    Ok(())
-}
-
 #[derive(Default)]
 struct RestFailures(u32);
 
@@ -792,6 +838,14 @@ fn run_with<E: Embed>(
     Worker::start(jobs, opts, load_model)?.run()
 }
 
+fn forget_searches_if_off(conn: &rusqlite::Connection, file: &Config) {
+    if !file.remember_searches()
+        && let Err(e) = index::searches::forget_recent(conn)
+    {
+        eprintln!("forgetting searches: {e:#}");
+    }
+}
+
 fn index_share(file: &Config) -> Result<f64> {
     config::index_share(
         file.index_busy_percent
@@ -825,6 +879,8 @@ struct Worker<E, L> {
     /// Loaded by a Warm and not used since: unloaded after WARM_HOLD.
     unused: bool,
     free_docs: Option<Instant>,
+    sealer: Sealer,
+    key_retry: Duration,
 }
 
 enum Waited {
@@ -835,11 +891,27 @@ enum Waited {
 
 impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
     fn start(jobs: mpsc::Receiver<Job>, opts: Options, load_model: L) -> Result<Self> {
+        Self::start_with(jobs, opts, load_model, Sealer::default(), KEY_RETRY)
+    }
+
+    fn start_with(
+        jobs: mpsc::Receiver<Job>,
+        opts: Options,
+        load_model: L,
+        sealer: Sealer,
+        key_retry: Duration,
+    ) -> Result<Self> {
         let mut want = Want::of(&opts.file);
         let conn = match index::open(&opts.db) {
-            Err(e) if seal::is_unavailable(&e) => {
-                wait_for_key(&jobs, &opts.status, &opts.db, &mut want)?
-            }
+            Err(e) if seal::is_unavailable(&e) => wait_for_key(
+                &jobs,
+                &opts.status,
+                &opts.db,
+                &mut want,
+                &sealer,
+                key_retry,
+                true,
+            )?,
             conn => conn?,
         };
         let rules = Rules {
@@ -853,6 +925,7 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
         opts.status
             .power
             .set_index_on_battery(opts.file.index_on_battery());
+        forget_searches_if_off(&conn, &opts.file);
         let purged =
             index::purge(&conn, &rules.excludes)? + index::purge_types(&conn, &rules.types)?;
         if purged > 0 {
@@ -881,6 +954,8 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
             last_job: Instant::now(),
             unused: false,
             free_docs: None,
+            sealer,
+            key_retry,
         })
     }
 
@@ -969,6 +1044,7 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
         self.status
             .power
             .set_index_on_battery(file.index_on_battery());
+        forget_searches_if_off(&self.conn, &file);
         if Want::of(&file) != self.want {
             self.want = Want::of(&file);
             self.reencrypt(false)?;
@@ -1019,14 +1095,38 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
     }
 
     fn reencrypt(&mut self, rekey: bool) -> Result<()> {
-        reencrypt(
+        self.conn = rusqlite::Connection::open_in_memory()?;
+        apply_encryption(
             &self.status,
             &self.db,
-            &mut self.conn,
-            &mut self.loaded,
             self.want,
             rekey,
-        )
+            &self.sealer.asked(),
+        );
+        self.conn = match index::open(&self.db) {
+            Ok(opened) => opened,
+            Err(e) if seal::is_unavailable(&e) => {
+                self.unload("waiting for the index's key");
+                eprintln!("waiting for the index's key: {e:#}");
+                wait_for_key(
+                    &self.jobs,
+                    &self.status,
+                    &self.db,
+                    &mut self.want,
+                    &self.sealer,
+                    self.key_retry,
+                    false,
+                )?
+            }
+            Err(e) => {
+                self.unload("index unavailable");
+                return Err(e);
+            }
+        };
+        if let Some(l) = self.loaded.as_mut() {
+            l.vectors = Vectors::load(&self.conn)?;
+        }
+        Ok(())
     }
 
     /// The vectors load beside the model, since a query is waiting for both.
@@ -1054,6 +1154,7 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
     fn unload(&mut self, why: &str) {
         if self.loaded.take().is_some() {
             self.status.loaded.store(false, Ordering::Relaxed);
+            self.free_docs = None;
             eprintln!("model unloaded ({why})");
         }
     }
@@ -1169,7 +1270,7 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
                 Ok(paths) => {
                     eprintln!("{}: {} paths to check", root.display(), paths.len());
                     self.status.walked(&root, Ok(paths.len() as u64));
-                    self.status.work.found(paths);
+                    self.status.work.found_with_mtime(paths);
                 }
                 Err(e) => {
                     eprintln!("indexing {}: {e:#}", root.display());
@@ -1382,6 +1483,45 @@ mod tests {
             ]
         );
         assert!(!work.pending());
+    }
+
+    #[test]
+    fn work_drains_stale_paths_newest_mtime_first_and_updates_on_requeue() {
+        let work = Work::default();
+        work.found_with_mtime([
+            (p("/h/old"), 100),
+            (p("/h/newest"), 300),
+            (p("/h/mid"), 200),
+            (p("/h/mid_a"), 200),
+        ]);
+        work.found_with_mtime([(p("/h/old"), 400)]);
+        work.found_with_mtime([(p("/h/mid"), 200)]);
+        let mut order = Vec::new();
+        while let Some(item) = work.take(false) {
+            order.push(item);
+        }
+        assert_eq!(
+            order,
+            [
+                Item::Check(p("/h/old")),
+                Item::Check(p("/h/newest")),
+                Item::Check(p("/h/mid")),
+                Item::Check(p("/h/mid_a")),
+            ]
+        );
+        assert!(!work.pending());
+    }
+
+    #[test]
+    fn a_missing_path_found_drains_before_existing_files() {
+        let work = Work::default();
+        work.found_with_mtime([(p("/h/existing"), 1_700_000_000)]);
+        work.found([p("/nonexistent-vinosearch-test-path")]);
+        assert_eq!(
+            work.take(false),
+            Some(Item::Check(p("/nonexistent-vinosearch-test-path")))
+        );
+        assert_eq!(work.take(false), Some(Item::Check(p("/h/existing"))));
     }
 
     #[test]
@@ -1686,6 +1826,21 @@ mod tests {
             keep_and_the_chunk_before_the_stop
         );
         assert!(!h.status.work.pending());
+    }
+
+    #[test]
+    fn turning_remembering_off_forgets_recent_searches() {
+        let h = Harness::new("searches");
+        let conn = index::open(&h.db()).unwrap();
+        index::searches::remember(&conn, "tents", "").unwrap();
+        index::searches::save(&conn, "boats", "").unwrap();
+        h.status.pending.config(Config {
+            remember_searches: Some(false),
+            ..Config::default()
+        });
+        h.run(|_| {});
+        let left = index::searches::all(&conn).unwrap();
+        assert_eq!(left, [("boats".to_owned(), String::new(), true)]);
     }
 
     #[test]
@@ -2022,6 +2177,176 @@ mod tests {
         assert_eq!(rows(), 1);
         drop(tx);
         worker.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn reencrypt_waits_for_unavailable_key_and_recovers_real_index() {
+        use crate::index::seal::tests::{Fake, HOST, TPM_HEAD, creds_body, retry, spawner};
+
+        let h = Harness::new("reencrypt-wait-key");
+        h.write("note.md", "apples and pears\n");
+        h.status.work.root(h.root());
+        h.run(|_| {});
+        assert_eq!(h.indexed(), ["note.md"]);
+
+        let fake = Fake::new("worker-reencrypt-key");
+        let lock_flag = fake.dir.join("key-unavailable");
+        let creds = fake.tool(&creds_body(TPM_HEAD));
+        let toggle_host = format!(
+            "if [ -f '{}' ]; then echo 'Portal call failed: org.freedesktop.DBus.Error.ServiceUnknown' >&2; exit 1; fi\n{HOST}",
+            lock_flag.display()
+        );
+        let spawn = spawner(&fake, &toggle_host);
+        let sealer = Sealer::on_host(&spawn, &creds, Duration::from_secs(10));
+
+        let on = Want {
+            on: true,
+            allow_host: false,
+        };
+        let st = retry(|| {
+            let st = encryption::apply(&h.db(), on, false, &sealer);
+            if st.error.contains("Text file busy") || st.waiting.contains("Text file busy") {
+                bail!("Text file busy: {} {}", st.error, st.waiting);
+            }
+            Ok(st)
+        })
+        .unwrap();
+        assert!(st.encrypted && st.error.is_empty(), "{st:?}");
+
+        let (tx, rx) = mpsc::channel();
+        h.status.loaded.store(false, Ordering::Relaxed);
+        let mut opts = h.options();
+        opts.file.encryption.enabled = Some(true);
+        let worker_sealer = sealer.clone();
+        let worker = std::thread::spawn(move || {
+            Worker::start_with(
+                rx,
+                opts,
+                |_| Ok(FakeEmbed::default()),
+                worker_sealer,
+                Duration::from_millis(50),
+            )?
+            .run()
+        });
+
+        // Load the model first so we verify status.loaded flips to false while waiting.
+        tx.send(Job::Warm).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !h.status.loaded.load(Ordering::Relaxed) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(h.status.loaded.load(Ordering::Relaxed));
+
+        // Make the key unavailable and drop the cached key, then trigger reencrypt.
+        fs::write(&lock_flag, b"locked").unwrap();
+        encryption::forget_held(&h.db());
+        h.status.pending.request(Request::Encryption(on));
+        tx.send(Job::Wake).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while (h.status.loaded.load(Ordering::Relaxed)
+            || h.status.encryption.lock().unwrap().waiting.is_empty())
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !h.status.loaded.load(Ordering::Relaxed),
+            "status.loaded must be false while waiting for the key"
+        );
+        assert!(
+            !h.status.encryption.lock().unwrap().waiting.is_empty(),
+            "status should report waiting for the key"
+        );
+
+        // Searches return empty immediately while waiting (worker stays responsive),
+        // and a quiet retry cycle while still unavailable leaves status unchanged.
+        let (reply, answer) = oneshot::channel();
+        tx.send(Job::Match {
+            query: "apples".into(),
+            k: 5,
+            reply,
+        })
+        .unwrap();
+        assert!(zbus::block_on(answer).unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(!h.status.loaded.load(Ordering::Relaxed));
+        assert!(!h.status.encryption.lock().unwrap().waiting.is_empty());
+
+        // Let the key come back and confirm wait_for_key reopens the real database.
+        fs::remove_file(&lock_flag).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !h.status.encryption.lock().unwrap().waiting.is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            h.status.encryption.lock().unwrap().waiting.is_empty(),
+            "waiting should clear once the key comes back"
+        );
+        // Wait until wait_for_key has actually returned and the main worker loop
+        // is handling jobs again (wait_for_key ignores Job::Warm).
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !h.status.loaded.load(Ordering::Relaxed) && Instant::now() < deadline {
+            tx.send(Job::Warm).unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(h.status.loaded.load(Ordering::Relaxed));
+
+        let (reply, answer) = oneshot::channel();
+        tx.send(Job::Match {
+            query: "apples".into(),
+            k: 5,
+            reply,
+        })
+        .unwrap();
+        let hits = zbus::block_on(answer).unwrap();
+        assert_eq!(
+            hits.len(),
+            1,
+            "worker must reopen the real index, not stay on the empty in-memory DB"
+        );
+        assert!(hits[0].path.ends_with("note.md"), "{:?}", hits[0].path);
+
+        drop(tx);
+        worker.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn reencrypt_returns_non_unavailable_open_errors() {
+        let h = Harness::new("reencrypt-fatal-open");
+        h.write("note.md", "apples and pears\n");
+        h.status.work.root(h.root());
+        h.run(|_| {});
+
+        let (tx, rx) = mpsc::channel();
+        h.status.loaded.store(false, Ordering::Relaxed);
+        let opts = h.options();
+        let worker = std::thread::spawn(move || run_with(rx, opts, |_| Ok(FakeEmbed::default())));
+
+        tx.send(Job::Warm).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !h.status.loaded.load(Ordering::Relaxed) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(h.status.loaded.load(Ordering::Relaxed));
+
+        // Replace the database path with a directory so index::open fails with a
+        // non-unavailable error when reencrypt reopens it.
+        fs::remove_file(h.db()).unwrap();
+        fs::create_dir(h.db()).unwrap();
+        h.status.pending.request(Request::Encryption(Want {
+            on: false,
+            allow_host: false,
+        }));
+        tx.send(Job::Wake).unwrap();
+
+        let err = worker
+            .join()
+            .unwrap()
+            .expect_err("non-unavailable open error must be returned");
+        assert!(!seal::is_unavailable(&err), "{err:#}");
+        assert!(!h.status.loaded.load(Ordering::Relaxed));
+        drop(tx);
     }
 
     #[test]

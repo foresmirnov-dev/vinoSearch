@@ -30,19 +30,11 @@ pub fn run(state: Arc<Mutex<State>>, ctx: &egui::Context) {
     let ctx = ctx.clone();
     std::thread::spawn(move || {
         let report = match Command::new(vinosearch()).arg("doctor").output() {
-            Ok(out) => {
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                let error = stderr
-                    .lines()
-                    .map(|l| l.strip_prefix("error: ").unwrap_or(l))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                Report {
-                    ok: out.status.success(),
-                    lines: parse(&String::from_utf8_lossy(&out.stdout)),
-                    error: (!error.trim().is_empty()).then(|| error.trim().to_owned()),
-                }
-            }
+            Ok(out) => from_output(
+                out.status.success(),
+                &String::from_utf8_lossy(&out.stdout),
+                &String::from_utf8_lossy(&out.stderr),
+            ),
             Err(e) => Report {
                 ok: false,
                 lines: Vec::new(),
@@ -55,6 +47,32 @@ pub fn run(state: Arc<Mutex<State>>, ctx: &egui::Context) {
         };
         ctx.request_repaint();
     });
+}
+
+fn is_driver_warning(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.starts_with("MESA: warning:") || trimmed.starts_with("=== Rusticl warning:")
+}
+
+fn from_output(ok: bool, stdout: &str, stderr: &str) -> Report {
+    let error = if ok {
+        None
+    } else {
+        let filtered = stderr
+            .lines()
+            .filter(|l| !is_driver_warning(l))
+            .map(|l| l.strip_prefix("error: ").unwrap_or(l))
+            .filter(|l| !l.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let chosen = filtered.trim();
+        (!chosen.is_empty()).then(|| chosen.to_owned())
+    };
+    Report {
+        ok,
+        lines: parse(stdout),
+        error,
+    }
 }
 
 /// `key:   value` lines, with doctor's keys as the window's labels.
@@ -118,5 +136,35 @@ mod tests {
             )
         );
         assert_eq!(lines[4], ("Installed:".into(), "OpenVINO 2026.4.1".into()));
+    }
+
+    #[test]
+    fn stderr_driver_warnings_on_success_are_not_reported_as_problems() {
+        let stderr = "MESA: warning: Support for this platform is experimental with Xe KMD.\n\
+                      === Rusticl warning: Patched Mesa libclc not detected. ===\n";
+        let report = from_output(true, "npu: 0x7d1d\n", stderr);
+        assert!(report.ok);
+        assert_eq!(report.error, None);
+        assert_eq!(report.lines, [("NPU:".into(), "0x7d1d".into())]);
+    }
+
+    #[test]
+    fn failure_strips_driver_warnings_and_keeps_real_error() {
+        let stderr = "MESA: warning: Support for this platform is experimental with Xe KMD.\n\
+                      === Rusticl warning: Patched Mesa libclc not detected. ===\n\
+                      error: runtime missing\n";
+        let report = from_output(false, "", stderr);
+        assert!(!report.ok);
+        assert_eq!(report.error.as_deref(), Some("runtime missing"));
+    }
+
+    #[test]
+    fn failed_doctor_with_only_driver_warnings_leaves_error_empty() {
+        let stderr = "MESA: warning: Support for this platform is experimental with Xe KMD.\n\
+                      === Rusticl warning: Patched Mesa libclc not detected. ===\n";
+        let report = from_output(false, "probe: failed on NPU\n", stderr);
+        assert!(!report.ok);
+        assert_eq!(report.error, None);
+        assert_eq!(report.lines, [("Probe:".into(), "failed on NPU".into())]);
     }
 }
