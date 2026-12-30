@@ -33,7 +33,7 @@ min_score = 0.65            # lower values return more, looser matches
 
 [formats.images]
 enabled = true              # off by default; downloads the vision encoder
-extensions = ["jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "heic", "heif", "avif"]
+extensions = ["jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "heic", "heif", "avif", "svg"]
 min_score = 0.68
 
 [formats.code]

@@ -404,7 +404,7 @@ fn prepare_index(status: &Status, conn: &rusqlite::Connection) -> Result<()> {
     }
     let retry = index::retry_undecodable(conn)?;
     if retry > 0 {
-        eprintln!("a HEIF decoder is installed now: {retry} photos will be indexed");
+        eprintln!("heif-convert or rsvg-convert is installed: {retry} images will be tried again");
     }
     let ocr = crate::ml::model::ocr_dir().is_ok_and(|d| crate::ml::model::ocr_present(&d));
     let scans = index::retry_scans(conn, ocr)?;

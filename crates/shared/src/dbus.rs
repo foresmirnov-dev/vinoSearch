@@ -142,7 +142,7 @@ pub mod status {
     /// Why files are being indexed again after a start (a model changed); empty otherwise and once
     /// done.
     pub const MODEL_CHANGED: &str = "model_changed";
-    /// Photos (HEIC, AVIF) skipped because no HEIF decoder is installed.
+    /// Images (HEIC, AVIF, SVG) skipped because heif-convert or rsvg-convert is not installed.
     pub const NO_DECODER: &str = "no_decoder";
     /// The index on disk is encrypted.
     pub const ENCRYPTED: &str = "encrypted";

@@ -101,48 +101,114 @@ fn drop_kind(tx: &Connection, kind: Kind) -> Result<usize> {
     Ok(n)
 }
 
-/// `LIKE` patterns for files with a HEIF extension.
-fn heif_patterns() -> Vec<String> {
-    crate::ml::vision::HEIF_EXTENSIONS
-        .iter()
-        .map(|e| format!("%.{e}"))
-        .collect()
+/// A program some images need installed to be decoded.
+struct Decoder {
+    extensions: &'static [&'static str],
+    installed: bool,
+    /// In `meta` once the images skipped without it were tried again.
+    retried: &'static str,
 }
 
-/// Images recorded without chunks for want of a HEIF decoder: by extension,
-/// leaving out copies of a file that did decode. What the Index page counts
-/// while heif-convert is missing.
+fn decoders() -> [Decoder; 2] {
+    [
+        Decoder {
+            extensions: crate::ml::vision::HEIF_EXTENSIONS,
+            installed: crate::ml::vision::heif_convert().is_some(),
+            retried: "retried.heif",
+        },
+        Decoder {
+            extensions: &["svg"],
+            installed: crate::extract::svg::rsvg_convert().is_some(),
+            retried: "retried.svg",
+        },
+    ]
+}
+
+/// Files `f` with the extension of the pattern ?1 recorded without chunks,
+/// leaving out copies of a file that did decode and icons, which are never
+/// drawn (pinned by `tests::icons_are_not_waiting_for_a_decoder`).
+fn undecoded() -> String {
+    let icon = crate::extract::svg::ICON_SIDE;
+    format!(
+        "lower(f.path) LIKE ?1
+           AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.file_id = f.id)
+           AND NOT EXISTS (SELECT 1 FROM files g JOIN chunks c ON c.file_id = g.id
+                           WHERE g.sha256 = f.sha256)
+           AND NOT (lower(f.path) LIKE '%.svg' AND EXISTS (
+               SELECT 1 FROM photos p WHERE p.file_id = f.id
+                  AND max(p.width, p.height) <= {icon}))"
+    )
+}
+
+/// Images recorded without chunks because the program that decodes them isn't
+/// installed: what the Index page counts.
 pub fn undecodable(conn: &Connection) -> Result<i64> {
     let mut n = 0;
-    for pattern in heif_patterns() {
-        n += conn.query_row(
-            "SELECT count(*) FROM files f
-             WHERE lower(f.path) LIKE ?1
-               AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.file_id = f.id)
-               AND NOT EXISTS (SELECT 1 FROM files g JOIN chunks c ON c.file_id = g.id
-                               WHERE g.sha256 = f.sha256)",
-            [pattern],
-            |r| r.get::<_, i64>(0),
-        )?;
+    for decoder in decoders().iter().filter(|d| !d.installed) {
+        n += count_undecoded(conn, decoder.extensions)?;
     }
     Ok(n)
 }
 
-/// Forget the images recorded as undecodable once a decoder is there, so the
-/// next check of each root indexes them. Returns files dropped.
+fn count_undecoded(conn: &Connection, extensions: &[&str]) -> Result<i64> {
+    let count = format!("SELECT count(*) FROM files f WHERE {}", undecoded());
+    let mut n = 0;
+    for extension in extensions {
+        n += conn.query_row(&count, [format!("%.{extension}")], |r| r.get::<_, i64>(0))?;
+    }
+    Ok(n)
+}
+
+/// Forget the images recorded as undecodable once their decoder is there, so
+/// the next check of each root indexes them. Once for each time it is
+/// installed, as those it can't decode either would be tried at every start
+/// (pinned by `tests::undecoded_images_are_tried_again_once_per_install`).
+/// Returns files dropped.
 pub fn retry_undecodable(conn: &Connection) -> Result<usize> {
-    if crate::ml::vision::heif_convert().is_none() {
+    let mut n = 0;
+    for decoder in decoders() {
+        n += retry_once(conn, &decoder)?;
+    }
+    Ok(n)
+}
+
+fn retry_once(conn: &Connection, decoder: &Decoder) -> Result<usize> {
+    if !decoder.installed {
+        conn.execute("DELETE FROM meta WHERE key = ?1", [decoder.retried])?;
         return Ok(0);
     }
+    let tx = conn.unchecked_transaction()?;
+    let first_time = tx.execute(
+        "INSERT OR IGNORE INTO meta (key, value) VALUES (?1, '')",
+        [decoder.retried],
+    )? > 0;
+    let n = if first_time {
+        forget_undecoded(&tx, decoder.extensions)?
+    } else {
+        0
+    };
+    tx.commit()?;
+    Ok(n)
+}
+
+/// An image was skipped for want of a decoder. A service running since before
+/// it was installed skips images after another process has retried them, so
+/// they are to be retried again.
+pub fn skipped_without_decoder(conn: &Connection) -> Result<()> {
+    for decoder in decoders().iter().filter(|d| !d.installed) {
+        conn.execute("DELETE FROM meta WHERE key = ?1", [decoder.retried])?;
+    }
+    Ok(())
+}
+
+fn forget_undecoded(conn: &Connection, extensions: &[&str]) -> Result<usize> {
+    let forget = format!(
+        "DELETE FROM files WHERE id IN (SELECT f.id FROM files f WHERE {})",
+        undecoded()
+    );
     let mut n = 0;
-    for pattern in heif_patterns() {
-        n += conn.execute(
-            "DELETE FROM files WHERE lower(path) LIKE ?1
-               AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.file_id = files.id)
-               AND NOT EXISTS (SELECT 1 FROM files g JOIN chunks c ON c.file_id = g.id
-                               WHERE g.sha256 = files.sha256)",
-            [pattern],
-        )?;
+    for extension in extensions {
+        n += conn.execute(&forget, [format!("%.{extension}")])?;
     }
     Ok(n)
 }
@@ -412,8 +478,52 @@ mod tests {
         .unwrap();
         let _copy_of_decoded = file("/p/copy.heic", b"d");
         let _not_heif = file("/p/scan.pdf", b"e");
-        assert_eq!(undecodable(&conn).unwrap(), 3);
+        let heif = crate::ml::vision::HEIF_EXTENSIONS;
+        assert_eq!(count_undecoded(&conn, heif).unwrap(), 3);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn icons_are_not_waiting_for_a_decoder() {
+        let dir = super::super::test_support::Scratch::new("undecoded-icons");
+        let conn = dir.db();
+        for (path, side) in [("/icon.svg", 64), ("/plan.SVG", 65)] {
+            conn.execute(
+                "INSERT INTO files (path, mtime, size, sha256) VALUES (?1, 0, 0, ?1)",
+                [path],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO photos (file_id, camera, width, height) VALUES (?1, '', ?2, 10)",
+                [conn.last_insert_rowid(), side],
+            )
+            .unwrap();
+        }
+        assert_eq!(count_undecoded(&conn, &["svg"]).unwrap(), 1);
+        assert_eq!(forget_undecoded(&conn, &["svg"]).unwrap(), 1);
+        assert!(is_indexed(&conn, "/icon.svg").unwrap());
+        assert!(!is_indexed(&conn, "/plan.SVG").unwrap());
+    }
+
+    #[test]
+    fn undecoded_images_are_tried_again_once_per_install() {
+        let dir = super::super::test_support::Scratch::new("undecoded-once");
+        let conn = dir.db();
+        let start = |installed| {
+            conn.execute(
+                "INSERT OR IGNORE INTO files (path, mtime, size, sha256) VALUES ('/broken.svg', 0, 0, x'01')",
+                [],
+            )
+            .unwrap();
+            let decoder = Decoder {
+                extensions: &["svg"],
+                installed,
+                retried: "retried.svg",
+            };
+            retry_once(&conn, &decoder).unwrap()
+        };
+        let tried_again = [false, true, true, false, true, true].map(start);
+        assert_eq!(tried_again, [0, 1, 0, 0, 1, 0]);
     }
 
     /// A byte-identical copy of `of` at `path`, holding no chunks of its own.

@@ -1,6 +1,7 @@
 //! What a photo's header says of it: the camera, when it was taken and its
 //! size, without decoding the picture. Where it was taken is never read.
 
+use super::svg;
 use image::{ImageDecoder, ImageReader};
 use std::io::{BufRead, Cursor, Seek};
 use vinosearch_shared::limits::MAX_DECODED_BYTES;
@@ -50,6 +51,13 @@ impl WallClock {
 pub fn read(bytes: &[u8]) -> Option<Photo> {
     if crate::ml::vision::is_heif(bytes) {
         heif(bytes)
+    } else if svg::is_svg(bytes) {
+        let (width, height) = svg::size(bytes)?;
+        Some(Photo {
+            width,
+            height,
+            ..Photo::default()
+        })
     } else {
         header(ImageReader::new(Cursor::new(bytes)))
     }

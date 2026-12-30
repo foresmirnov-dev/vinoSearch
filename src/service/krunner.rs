@@ -748,10 +748,7 @@ impl Counted {
             by_kind: index::counts_by_kind(conn)?,
             unread_sessions: index::unread_sessions(conn)?,
             // With a decoder installed they are retried at the next start.
-            undecodable: match crate::ml::vision::heif_convert() {
-                None => index::undecodable(conn)?,
-                Some(_) => 0,
-            },
+            undecodable: index::undecodable(conn)?,
             roots: index::roots(conn)?,
             partial: index::partial(conn, key::PARTIAL_MAX)?,
             media_partial: index::media_partial(conn)?,

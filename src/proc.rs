@@ -5,7 +5,7 @@
 
 use anyhow::{Result, bail};
 use std::io::{Read, Write};
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -15,6 +15,35 @@ use std::time::{Duration, Instant};
 const MAX_STDERR_BYTES: u64 = 64 * 1024;
 /// Default maximum stdout buffered from a child process (64 MiB).
 const MAX_STDOUT_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The program `name` in a folder of PATH.
+pub fn on_path(name: &str) -> Option<std::path::PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+}
+
+/// Hold `cmd` to this much memory and processor time.
+pub fn limit(cmd: &mut Command, address_space: u64, cpu_seconds: u64) {
+    // SAFETY: setrlimit is async-signal-safe and allocates nothing.
+    unsafe {
+        cmd.pre_exec(move || {
+            for (resource, value) in [
+                (libc::RLIMIT_AS, address_space),
+                (libc::RLIMIT_CPU, cpu_seconds),
+            ] {
+                let lim = libc::rlimit {
+                    rlim_cur: value as libc::rlim_t,
+                    rlim_max: value as libc::rlim_t,
+                };
+                if libc::setrlimit(resource, &lim) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+}
 
 /// Run `cmd` with `input` on its stdin and return its stdout. Killed at
 /// `timeout` or if stdout exceeds `MAX_STDOUT_BYTES`. Err when it fails to

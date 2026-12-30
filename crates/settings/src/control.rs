@@ -62,7 +62,7 @@ pub struct Status {
     pub last_indexed: u64,
     /// Why files are being indexed again after a start; empty otherwise.
     pub model_changed: String,
-    /// Photos skipped because no HEIF decoder is installed.
+    /// Images skipped because heif-convert or rsvg-convert is not installed.
     pub no_decoder: i64,
     /// The indexing job is the rest of a long document.
     pub indexing_rest: bool,
