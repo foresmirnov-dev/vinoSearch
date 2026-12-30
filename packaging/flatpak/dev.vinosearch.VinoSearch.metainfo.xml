@@ -20,7 +20,7 @@
   <!-- Newest first, one per release: software centres and vinoPilot read
        the installed version from here. release.yml checks the tag has its line. -->
   <releases>
-    <release version="20.0.0" date="2026-12-30">
+    <release version="21.0.0" date="2026-12-30">
       <description>
         <ul>
           <li>Filter by type, size, date, length and folder in the search itself, such as "pdfs from last week over 5 mb"</li>
