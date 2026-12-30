@@ -141,12 +141,12 @@ pub fn shown(hits: Vec<Hit>, floors: Floors) -> Vec<Hit> {
     shown
 }
 
-/// Whether `hit`, a chunk of `path`, covers `at`: the same page, slide or
-/// chapter for documents numbered so, else a line within the chunk.
+/// Whether `hit`, a chunk of `path`, covers `at`: the same page, slide,
+/// chapter or cell for documents numbered so, else a line within the chunk.
 fn covers(path: &Path, hit: &Hit, at: i64) -> bool {
     let paged = hit.kind == Kind::Document
         && extract::is_document(path)
-        && matches!(extract::unit(path), "page" | "slide" | "chapter");
+        && matches!(extract::unit(path), "page" | "slide" | "chapter" | "cell");
     if paged {
         return hit.line == at;
     }

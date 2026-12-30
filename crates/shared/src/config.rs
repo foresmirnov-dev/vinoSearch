@@ -266,7 +266,7 @@ pub struct ImageFormat {
 }
 
 /// PDF, Office, OpenDocument, spreadsheets, CSV, EPUB, subtitles, `.doc`,
-/// `.ppt` and RTF, searched with text so sharing its `min_score`.
+/// `.ppt`, RTF and Jupyter notebooks, searched with text so sharing its `min_score`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DocumentFormat {

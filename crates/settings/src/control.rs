@@ -95,7 +95,7 @@ pub struct Status {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Partial {
     pub path: String,
-    /// "page", "slide", "chapter" or "part".
+    /// "page", "slide", "chapter", "cell" or "part".
     pub unit: String,
     pub done: u64,
     pub total: u64,
