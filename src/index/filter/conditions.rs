@@ -21,6 +21,30 @@ impl Side {
     }
 }
 
+/// Which end of a period a time is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    Since,
+    Before,
+}
+
+impl End {
+    fn operator(self) -> &'static str {
+        match self {
+            Self::Since => ">=",
+            Self::Before => "<",
+        }
+    }
+}
+
+/// When a photo was taken, or any other file last modified: copying or
+/// syncing a photo can change when it was modified. Of `files f`.
+pub const DATE: &str = "coalesce((SELECT p.taken FROM photos p WHERE p.file_id = f.id), f.mtime)";
+
+fn photo_clause(holds: &str) -> String {
+    format!("EXISTS (SELECT 1 FROM photos p WHERE p.file_id = f.id AND {holds})")
+}
+
 /// Each is decided by `sql` or by `on_path`, never both (pinned by
 /// `index::filter::tests::every_condition_is_decided_once`).
 #[derive(Debug, Clone, PartialEq)]
@@ -34,9 +58,18 @@ pub enum Condition {
     Size(Side, i64),
     /// Seconds of audio or video.
     Length(Side, f64),
-    /// Modified at this Unix time or later.
+    /// Taken at this Unix time or later, for a photo that says when it was;
+    /// else modified.
     Since(i64),
     Before(i64),
+    /// Modified, whatever a photo says.
+    Modified(End, i64),
+    /// Taken, by a photo that says when.
+    Taken(End, i64),
+    /// Taken with a camera of these words in a row, as `photos::camera_words`.
+    Camera(String),
+    /// Width times height.
+    Pixels(Side, i64),
     /// Code with one of these extensions.
     Language(&'static [&'static str]),
     /// Anywhere in one of these folders.
@@ -59,8 +92,21 @@ impl Condition {
         let (clause, value) = match self {
             Self::Size(side, n) => (format!("f.size {} ?", side.operator()), Value::from(*n)),
             Self::Length(side, s) => (length_clause(*side), Value::from(*s)),
-            Self::Since(t) => ("f.mtime >= ?".to_owned(), Value::from(*t)),
-            Self::Before(t) => ("f.mtime < ?".to_owned(), Value::from(*t)),
+            Self::Since(t) => (format!("{DATE} >= ?"), Value::from(*t)),
+            Self::Before(t) => (format!("{DATE} < ?"), Value::from(*t)),
+            Self::Modified(end, t) => (format!("f.mtime {} ?", end.operator()), Value::from(*t)),
+            Self::Taken(end, t) => (
+                photo_clause(&format!("p.taken {} ?", end.operator())),
+                Value::from(*t),
+            ),
+            Self::Camera(words) => (
+                photo_clause("instr(' ' || p.camera || ' ', ?) > 0"),
+                Value::from(format!(" {words} ")),
+            ),
+            Self::Pixels(side, n) => (
+                photo_clause(&format!("p.width * p.height {} ?", side.operator())),
+                Value::from(*n),
+            ),
             Self::Not(inner) => {
                 let Sql { clause, value } = inner.sql()?;
                 (format!("NOT ({clause})"), value)
@@ -83,7 +129,14 @@ impl Condition {
             Self::Language(extensions) => Some(extensions.contains(&extension(path).as_str())),
             Self::In(folders) => Some(folders.iter().any(|f| path.starts_with(f))),
             Self::Not(inner) => inner.on_path(path).map(|holds| !holds),
-            Self::Size(..) | Self::Length(..) | Self::Since(_) | Self::Before(_) => None,
+            Self::Size(..)
+            | Self::Length(..)
+            | Self::Since(_)
+            | Self::Before(_)
+            | Self::Modified(..)
+            | Self::Taken(..)
+            | Self::Camera(_)
+            | Self::Pixels(..) => None,
         }
     }
 }

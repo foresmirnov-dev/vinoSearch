@@ -1524,6 +1524,25 @@ fn an_image_is_one_chunk_of_its_own_with_no_text() {
 }
 
 #[test]
+fn an_indexed_photo_and_its_copy_are_found_by_the_camera() {
+    use crate::extract::photo::tests::{exif, jpeg};
+    let t = Tree::new("photo-camera");
+    let photo = jpeg(64, 48, &exif("Apple", "iPhone 15", "2024:06:15 14:03:22"));
+    fs::write(t.root().join("a.jpg"), &photo).unwrap();
+    fs::write(t.root().join("copy.jpg"), &photo).unwrap();
+    fs::write(t.root().join("other.jpg"), jpeg(64, 48, &[])).unwrap();
+    let mut conn = t.db();
+    check(&mut conn, &mut FakeEmbed::default(), &t, &images_on());
+    for q in ["photos taken with my iphone", "photos taken in june 2024"] {
+        let query = Query::parse_for(&conn, q).unwrap();
+        assert!(query.lists_files(), "{q}");
+        let hits = list(&conn, &query.filter, 10).unwrap();
+        assert_eq!(hits.len(), 1, "{q}");
+        assert_eq!(hits[0].copies.len(), 1, "{q}");
+    }
+}
+
+#[test]
 fn a_session_that_does_not_parse_keeps_a_row_and_is_not_parsed_again() {
     let t = Tree::new("session-garbage");
     let path = t.write("junk.vwsession", "not a zip at all");

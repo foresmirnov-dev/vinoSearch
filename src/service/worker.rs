@@ -872,6 +872,8 @@ struct Worker<E, L> {
     rest_failures: RestFailures,
     /// False once media's models were missing, until a Retry (a fetch sends one).
     media_models: bool,
+    /// Photos indexed before their headers were read may be left.
+    photos_left: bool,
     run: index::Stats,
     did_work: bool,
     /// The model's last use: the idle unload counts from it.
@@ -949,6 +951,7 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
             rest_ready: true,
             rest_failures: RestFailures::default(),
             media_models: true,
+            photos_left: true,
             run: index::Stats::default(),
             did_work: false,
             last_job: Instant::now(),
@@ -1166,16 +1169,33 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
             .map(|d| if self.unused { d.min(WARM_HOLD) } else { d })
     }
 
+    /// Whether an older index has something left to fill in while idle.
+    fn has_upkeep(&self) -> bool {
+        let unstored = |l: &Loaded<E>| l.vectors.has_unstored();
+        self.photos_left || self.loaded.as_ref().is_some_and(unstored)
+    }
+
+    /// A little of it, as a query can be waiting behind it.
+    fn keep_up(&mut self) {
+        if let Some(l) = self.loaded.as_mut().filter(|l| l.vectors.has_unstored()) {
+            if let Err(e) = l.vectors.store_some(&self.conn) {
+                eprintln!("vectors not stored for the next load: {e:#}");
+            }
+            return;
+        }
+        self.photos_left = index::photos::fill_some(&self.conn).unwrap_or_else(|e| {
+            eprintln!("photo details not read until the next start: {e:#}");
+            false
+        });
+    }
+
     fn wait_for_job(&mut self, cli_indexing: bool) -> Waited {
-        if !cli_indexing && let Some(l) = self.loaded.as_mut().filter(|l| l.vectors.has_unstored())
-        {
+        if !cli_indexing && self.has_upkeep() {
             return match self.jobs.try_recv() {
                 Ok(job) => Waited::Job(job),
                 Err(mpsc::TryRecvError::Disconnected) => Waited::Closed,
                 Err(mpsc::TryRecvError::Empty) => {
-                    if let Err(e) = l.vectors.store_some(&self.conn) {
-                        eprintln!("vectors not stored for the next load: {e:#}");
-                    }
+                    self.keep_up();
                     Waited::TimedOut
                 }
             };
@@ -2177,6 +2197,32 @@ mod tests {
         assert_eq!(rows(), 1);
         drop(tx);
         worker.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn photos_indexed_before_their_headers_were_read_are_filled_in_with_no_model() {
+        let h = Harness::new("fill-photos");
+        let photo = h.write("a.jpg", "");
+        fs::write(&photo, crate::extract::photo::tests::jpeg(16, 16, &[])).unwrap();
+        let conn = index::open(&h.db()).unwrap();
+        conn.execute(
+            "INSERT INTO files (path, mtime, size) VALUES (?1, 0, 0)",
+            [photo.to_str().unwrap()],
+        )
+        .unwrap();
+        let mut opts = h.options();
+        opts.file.formats.images.enabled = Some(true);
+        opts.types = FileTypes::new(&opts.file.formats).unwrap();
+        let (_jobs, rx) = mpsc::channel();
+        let no_model = |_: &str| -> Result<FakeEmbed> { panic!("no model is needed") };
+        let mut worker = Worker::start(rx, opts, no_model).unwrap();
+        while worker.has_upkeep() {
+            worker.keep_up();
+        }
+        let filled: i64 = conn
+            .query_row("SELECT count(*) FROM photos", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(filled, 1);
     }
 
     #[test]

@@ -18,6 +18,7 @@ pub mod media;
 mod notebook;
 mod ole;
 mod pdf;
+pub mod photo;
 mod rtf;
 pub mod session;
 

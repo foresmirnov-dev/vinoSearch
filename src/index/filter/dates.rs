@@ -3,6 +3,7 @@
 
 use super::rules::amount;
 use super::vocabulary::{AGES, MONTHS};
+use crate::extract::photo::WallClock;
 use std::ops::Range;
 
 /// From `since`, up to `before`.
@@ -181,6 +182,16 @@ fn month_start(month: Month) -> i64 {
     })
 }
 
+/// `at` on this machine's clock, as Unix time.
+pub fn unix_time(at: WallClock) -> i64 {
+    local_midnight(0, |t| {
+        t.tm_year = at.year - 1900;
+        t.tm_mon = at.month - 1;
+        t.tm_mday = at.day;
+        (t.tm_hour, t.tm_min, t.tm_sec) = (at.hour, at.minute, at.second);
+    })
+}
+
 pub(super) fn local(at: i64) -> libc::tm {
     // SAFETY: tm is plain integers and a pointer, for which zeros are valid;
     // localtime_r writes it through a valid pointer, and leaves zeros on an error.
@@ -191,7 +202,8 @@ pub(super) fn local(at: i64) -> libc::tm {
     }
 }
 
-/// Midnight, local time, of `now`'s day as `change` moves it.
+/// Midnight, local time, of `now`'s day as `change` moves it, and the time of
+/// day if it sets one.
 fn local_midnight(now: i64, change: impl FnOnce(&mut libc::tm)) -> i64 {
     let mut t = local(now);
     (t.tm_hour, t.tm_min, t.tm_sec) = (0, 0, 0);

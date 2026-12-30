@@ -14,6 +14,7 @@ mod filter;
 pub mod media;
 pub(crate) mod ocr_cache;
 pub mod opened;
+pub mod photos;
 mod purge;
 mod query;
 mod schema;
@@ -507,6 +508,9 @@ pub fn index_file<E: Embed>(
         if let Some(p) = &probed {
             media::note(conn, key, p)?;
         }
+        if kind == Kind::Image {
+            photos::note(conn, key, &content.bytes)?;
+        }
         return Ok(Outcome::Duplicate);
     }
     if kind == Kind::Media {
@@ -522,11 +526,14 @@ pub fn index_file<E: Embed>(
         }
         Kind::Image => image_chunks(conn, emb, &seen, &content, &old, between)?,
     };
-    let chunked = match built {
-        ControlFlow::Break(outcome) => return Ok(outcome),
-        ControlFlow::Continue(chunked) => chunked,
+    let outcome = match built {
+        ControlFlow::Break(outcome) => outcome,
+        ControlFlow::Continue(chunked) => write_file(conn, &seen, &content.hash, &chunked)?,
     };
-    write_file(conn, &seen, &content.hash, &chunked)
+    if kind == Kind::Image {
+        photos::note(conn, key, &content.bytes)?;
+    }
+    Ok(outcome)
 }
 
 fn write_file(

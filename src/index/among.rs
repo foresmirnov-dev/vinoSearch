@@ -1,6 +1,6 @@
 //! The indexed files a query's filters leave, and the chunks to search for them.
 
-use super::filter::{Filter, Sql, listed_kind};
+use super::filter::{DATE, Filter, Sql, listed_kind};
 use super::{Hit, Kind};
 use anyhow::Result;
 use rusqlite::{Connection, params_from_iter};
@@ -75,7 +75,7 @@ impl Among {
     }
 }
 
-/// Newest first. Code only for a `code:` query, which finds nothing else.
+/// Newest first, a photo by when it was taken. Code only for a `code:` query, which finds nothing else.
 fn files(conn: &Connection, filter: &Filter) -> Result<Vec<File>> {
     let mut sql = "SELECT f.id, f.path, f.sha256 FROM files f WHERE TRUE".to_owned();
     let mut values = Vec::new();
@@ -84,7 +84,7 @@ fn files(conn: &Connection, filter: &Filter) -> Result<Vec<File>> {
         sql.push_str(&clause);
         values.push(value);
     }
-    sql.push_str(" ORDER BY f.mtime DESC, f.path");
+    sql.push_str(&format!(" ORDER BY {DATE} DESC, f.path"));
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params_from_iter(values), |r| {
         Ok(File {
@@ -140,7 +140,7 @@ pub fn list(conn: &Connection, filter: &Filter, k: usize) -> Result<Vec<Hit>> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::filter::{Condition, FileType, Side};
+    use super::super::filter::{Condition, End, FileType, Side};
     use super::super::test_support::Scratch;
     use super::super::{Vectors, search, search_among, tests::axis};
     use super::*;
@@ -280,6 +280,65 @@ mod tests {
         add(&conn, "/over.md", 5_000_001, 0, "b", None);
         let hits = list(&conn, &over(5_000_000), 10).unwrap();
         assert_eq!(paths(hits), ["/over.md"]);
+    }
+
+    fn photo(conn: &Connection, path: &str, mtime: i64, camera: &str, taken: Option<i64>) {
+        add(conn, path, 10, mtime, path, None);
+        conn.execute(
+            "INSERT INTO photos (file_id, camera, taken, width, height)
+             VALUES (?1, ?2, ?3, 4000, 3000)",
+            params![conn.last_insert_rowid(), camera, taken],
+        )
+        .unwrap();
+    }
+
+    fn listed(conn: &Connection, condition: Condition) -> Vec<String> {
+        paths(list(conn, &Filter(vec![condition]), 10).unwrap())
+    }
+
+    #[test]
+    fn a_photo_is_dated_by_when_it_was_taken_and_else_by_its_file() {
+        let dir = Scratch::new("among-taken");
+        let conn = dir.db();
+        photo(&conn, "/copied-lately.jpg", 900, "", Some(100));
+        photo(&conn, "/new.jpg", 800, "", Some(700));
+        photo(&conn, "/undated.png", 600, "", None);
+        assert_eq!(
+            listed(&conn, Condition::Since(500)),
+            ["/new.jpg", "/undated.png"]
+        );
+        assert_eq!(
+            listed(&conn, Condition::Before(500)),
+            ["/copied-lately.jpg"]
+        );
+        let taken = |end| listed(&conn, Condition::Taken(end, 500));
+        assert_eq!(taken(End::Since), ["/new.jpg"]);
+        assert_eq!(taken(End::Before), ["/copied-lately.jpg"]);
+        let modified = listed(&conn, Condition::Modified(End::Since, 850));
+        assert_eq!(modified, ["/copied-lately.jpg"]);
+    }
+
+    #[test]
+    fn a_camera_matches_by_whole_words() {
+        let dir = Scratch::new("among-camera");
+        let conn = dir.db();
+        photo(&conn, "/a.jpg", 3, "apple iphone 15 pro", None);
+        photo(&conn, "/b.jpg", 2, "apple iphone 1", None);
+        photo(&conn, "/c.jpg", 1, "", None);
+        let by = |words: &str| listed(&conn, Condition::Camera(words.into()));
+        assert_eq!(by("iphone"), ["/a.jpg", "/b.jpg"]);
+        assert_eq!(by("iphone 1"), ["/b.jpg"]);
+        assert_eq!(by("iphone 15"), ["/a.jpg"]);
+    }
+
+    #[test]
+    fn megapixels_are_an_exclusive_bound() {
+        let dir = Scratch::new("among-pixels");
+        let conn = dir.db();
+        photo(&conn, "/a.jpg", 0, "", None);
+        let over = |n| listed(&conn, Condition::Pixels(Side::Over, n));
+        assert!(over(12_000_000).is_empty());
+        assert_eq!(over(11_999_999), ["/a.jpg"]);
     }
 
     #[test]
