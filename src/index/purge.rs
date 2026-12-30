@@ -245,38 +245,46 @@ pub fn reread_formats(conn: &Connection) -> Result<usize> {
     Ok(n)
 }
 
-/// Marks the files holding a chunk longer than the model reads, from before
-/// chunks were held to `tokens::fits`, to be indexed again; once. Their chunks
-/// stay searchable until then (pinned by
-/// `tests::files_with_a_chunk_over_the_token_limit_are_indexed_again_once`).
-/// Copies are marked too, so whichever is read first holds the new chunks, and
-/// so are documents indexed in part, whose parts are counted in chunks.
+/// Marks files affected by chunking changes to be indexed again, once:
+/// files holding a chunk longer than the model reads (from before chunks were
+/// held to `tokens::fits`), and documents indexed in part whose parts are
+/// counted in chunks (including after rebalancing tiny trailing chunks).
+/// Their chunks stay searchable until then (pinned by
+/// `tests::files_with_a_chunk_over_the_token_limit_are_indexed_again_once`,
+/// `tests::partial_documents_are_read_again_once_after_balanced_tail_change`).
+/// Copies are marked too, so whichever is read first holds the new chunks.
 /// Returns the files marked.
 pub fn rechunk(conn: &Connection) -> Result<usize> {
-    const KEY: &str = "chunks.token_limit";
+    const TOKEN_LIMIT_KEY: &str = "chunks.token_limit";
+    const BALANCED_TAIL_KEY: &str = "chunks.balanced_tail";
     let tx = conn.unchecked_transaction()?;
-    let done: bool = tx.query_row(
+    let token_limit_done: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM meta WHERE key = ?1)",
-        [KEY],
+        [TOKEN_LIMIT_KEY],
         |r| r.get(0),
     )?;
-    if done {
+    let balanced_tail_done: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM meta WHERE key = ?1)",
+        [BALANCED_TAIL_KEY],
+        |r| r.get(0),
+    )?;
+    if token_limit_done && balanced_tail_done {
         return Ok(0);
     }
     let mut files: BTreeSet<i64> = tx
         .prepare("SELECT file_id FROM partial WHERE media = 0 AND scan = 0")?
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    let mut chunks = tx.prepare("SELECT file_id, text FROM chunks")?;
-    let mut rows = chunks.query([])?;
-    while let Some(row) = rows.next()? {
-        let file: i64 = row.get(0)?;
-        if !files.contains(&file) && !tokens::fits(row.get_ref(1)?.as_str()?) {
-            files.insert(file);
+    if !token_limit_done {
+        let mut chunks = tx.prepare("SELECT file_id, text FROM chunks")?;
+        let mut rows = chunks.query([])?;
+        while let Some(row) = rows.next()? {
+            let file: i64 = row.get(0)?;
+            if !files.contains(&file) && !tokens::fits(row.get_ref(1)?.as_str()?) {
+                files.insert(file);
+            }
         }
     }
-    drop(rows);
-    drop(chunks);
     let mut n = 0;
     for id in files {
         n += tx.execute(
@@ -285,7 +293,18 @@ pub fn rechunk(conn: &Connection) -> Result<usize> {
             [id],
         )?;
     }
-    tx.execute("INSERT INTO meta (key, value) VALUES (?1, '1')", [KEY])?;
+    if !token_limit_done {
+        tx.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, '1')",
+            [TOKEN_LIMIT_KEY],
+        )?;
+    }
+    if !balanced_tail_done {
+        tx.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, '1')",
+            [BALANCED_TAIL_KEY],
+        )?;
+    }
     tx.commit()?;
     Ok(n)
 }
@@ -366,6 +385,82 @@ mod tests {
             .unwrap();
         assert_eq!(chunks, 4, "searchable until read again");
         assert_eq!(rechunk(&conn).unwrap(), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn partial_documents_are_read_again_once_after_balanced_tail_change() {
+        let dir =
+            std::env::temp_dir().join(format!("vinosearch-rechunk-tail-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let conn = open(&dir.join("i.sqlite")).unwrap();
+        // Existing index that already completed the earlier token-limit migration.
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES ('chunks.token_limit', '1')",
+            [],
+        )
+        .unwrap();
+        for (path, sha) in [
+            ("/book.docx", "a"),
+            ("/copy.docx", "a"),
+            ("/done.docx", "b"),
+            ("/scan.pdf", "c"),
+            ("/clip.mp4", "d"),
+        ] {
+            file_with(&conn, path, &[(Kind::Document, 1)]);
+            conn.execute("UPDATE files SET sha256 = ?1 WHERE path = ?2", [sha, path])
+                .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO partial (file_id, done, total, media, scan)
+             SELECT id, 1, 3, 0, 0 FROM files WHERE path = '/book.docx'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO partial (file_id, done, total, media, scan)
+             SELECT id, 1, 3, 0, 1 FROM files WHERE path = '/scan.pdf'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO partial (file_id, done, total, media, scan)
+             SELECT id, 1, 3, 1, 0 FROM files WHERE path = '/clip.mp4'",
+            [],
+        )
+        .unwrap();
+
+        assert_eq!(rechunk(&conn).unwrap(), 2);
+        let marked: Vec<String> = conn
+            .prepare("SELECT path FROM files WHERE mtime = -1 AND sha256 IS NULL ORDER BY path")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(marked, ["/book.docx", "/copy.docx"]);
+        let chunks: i64 = conn
+            .query_row("SELECT count(*) FROM chunks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(chunks, 5, "existing chunks stay searchable until replaced");
+
+        // A later partial document is not re-marked: migration runs once.
+        file_with(&conn, "/later.docx", &[(Kind::Document, 1)]);
+        conn.execute(
+            "INSERT INTO partial (file_id, done, total, media, scan)
+             SELECT id, 1, 2, 0, 0 FROM files WHERE path = '/later.docx'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(rechunk(&conn).unwrap(), 0);
+        let later_mtime: i64 = conn
+            .query_row(
+                "SELECT mtime FROM files WHERE path = '/later.docx'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_ne!(later_mtime, -1);
         let _ = fs::remove_dir_all(&dir);
     }
 
