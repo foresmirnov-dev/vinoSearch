@@ -32,11 +32,12 @@ enum Page {
     Model,
     Hardware,
     Integration,
+    Appearance,
     About,
 }
 
 impl Page {
-    const ALL: [Page; 9] = [
+    const ALL: [Page; 10] = [
         Page::Index,
         Page::Folders,
         Page::FileTypes,
@@ -45,6 +46,7 @@ impl Page {
         Page::Model,
         Page::Hardware,
         Page::Integration,
+        Page::Appearance,
         Page::About,
     ];
 
@@ -66,13 +68,14 @@ impl Page {
             Page::Model => "Model",
             Page::Hardware => "Hardware",
             Page::Integration => "Integration",
+            Page::Appearance => "Appearance",
             Page::About => vino_ui::about::TITLE,
         }
     }
 
     fn max_width(self) -> f32 {
         match self {
-            Page::Security | Page::About => widgets::CONTENT_MAX,
+            Page::Security | Page::Appearance | Page::About => widgets::CONTENT_MAX,
             Page::Index
             | Page::Folders
             | Page::FileTypes
@@ -93,6 +96,7 @@ impl Page {
             Page::Model => Icon::Model,
             Page::Hardware => Icon::Hardware,
             Page::Integration => Icon::Integration,
+            Page::Appearance => Icon::Palette,
             Page::About => Icon::Info,
         }
     }
@@ -736,6 +740,7 @@ impl SettingsWindow {
                 Page::Model => self.model(ui, status),
                 Page::Hardware => self.hardware(ui),
                 Page::Integration => self.integration(ui),
+                Page::Appearance => self.appearance(ui),
                 Page::About => vino_ui::about::page_with_updates(ui, &mut self.updater),
             }
         });
@@ -783,6 +788,7 @@ impl SettingsWindow {
 
 /// What a window takes from the desktop, as config.toml has it; nothing when it can't be read.
 struct Look {
+    theme: theme::ThemeMode,
     system_title_bar: bool,
     system_colors: bool,
 }
@@ -801,6 +807,7 @@ fn saved_formats() -> config::Formats {
 fn saved_look() -> Look {
     let config = saved_config();
     Look {
+        theme: theme::ThemeMode::parse(config.as_ref().map_or("system", Config::theme)),
         system_title_bar: config.as_ref().is_some_and(Config::system_title_bar),
         system_colors: config.as_ref().is_some_and(Config::system_colors),
     }
@@ -813,7 +820,7 @@ pub fn run(app_id: &str, page: Option<&str>) -> ExitCode {
             Some(p) => Some(p),
             None => {
                 eprintln!(
-                    "vinosearch-settings: unknown page {name:?} (expected one of: index, folders, file-types, search, security, model, hardware, integration, about)"
+                    "vinosearch-settings: unknown page {name:?} (expected one of: index, folders, file-types, search, security, model, hardware, integration, appearance, about)"
                 );
                 return ExitCode::from(2);
             }
@@ -838,6 +845,7 @@ pub fn run(app_id: &str, page: Option<&str>) -> ExitCode {
         options,
         Box::new(|cc| {
             theme::install(&cc.egui_ctx);
+            theme::use_mode(&cc.egui_ctx, look.theme);
             theme::use_system_colours(&cc.egui_ctx, look.system_colors);
             let mut window = SettingsWindow::new(&cc.egui_ctx, page);
             window.app_title_bar = app_title_bar;
@@ -930,6 +938,7 @@ mod tests {
         assert!(Page::parse("File types") == Some(Page::FileTypes));
         assert!(Page::parse("search") == Some(Page::Search));
         assert!(Page::parse("Security") == Some(Page::Security));
+        assert!(Page::parse("appearance") == Some(Page::Appearance));
         assert!(Page::parse("nope").is_none());
     }
 
