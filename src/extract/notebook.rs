@@ -91,7 +91,7 @@ pub fn chunks(bytes: &[u8]) -> Result<Vec<(usize, String)>> {
     let sheets = notebook.worksheets.into_iter().flat_map(|w| w.cells);
     let cells: Vec<Cell> = notebook.cells.into_iter().chain(sheets).collect();
     let written: Vec<String> = cells.iter().map(Cell::text).collect();
-    if let Some(why) = code::secret(&written.join("\n")) {
+    if let Some(why) = code::unsafe_to_keep(&written.join("\n")) {
         bail!("{why}");
     }
     Ok(cells

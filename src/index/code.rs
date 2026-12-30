@@ -278,12 +278,12 @@ pub fn unwanted(text: &str) -> Option<&'static str> {
     } else if minified(text) {
         Some("minified")
     } else {
-        secret(text)
+        unsafe_to_keep(text)
     }
 }
 
-/// What of someone's secrets `text` holds, if any.
-pub fn secret(text: &str) -> Option<&'static str> {
+/// Why `text` has no place in an index in any format.
+pub fn unsafe_to_keep(text: &str) -> Option<&'static str> {
     if private_key(text) {
         Some("holds a private key")
     } else if token(text) {
