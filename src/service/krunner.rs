@@ -471,6 +471,20 @@ fn file_text(db: &Db, id: &str) -> Result<String> {
     }
 }
 
+/// The files most like the indexed one at `path`, for Control1.Similar. The
+/// vectors are read from the index: the worker only has them while the model
+/// is loaded, and this needs none.
+fn similar(db: &Db, path: &str, limit: usize) -> Result<Vec<crate::search::results::Found>> {
+    let db = db.lock()?;
+    let vectors = index::Vectors::load(&db)?;
+    let hits = index::similar(&db, &vectors, path, limit)?
+        .with_context(|| format!("{path} has nothing in the index to compare"))?;
+    Ok(hits
+        .into_iter()
+        .filter_map(crate::search::results::found)
+        .collect())
+}
+
 #[interface(name = "org.kde.krunner1")]
 impl Runner {
     #[zbus(name = "Actions")]
@@ -1120,6 +1134,24 @@ impl Control {
                 })
                 .collect(),
         )
+    }
+
+    /// The files most like the indexed one at `path`, best first, at most `limit` (capped at
+    /// results::MAX), whatever they score. Needs no model.
+    async fn similar(
+        &self,
+        path: String,
+        limit: u32,
+    ) -> zbus::fdo::Result<Vec<crate::search::results::Found>> {
+        let db = self.db.clone();
+        let limit = limit.min(results::MAX) as usize;
+        let (tx, rx) = oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(similar(&db, &path, limit));
+        });
+        rx.await
+            .map_err(|_| failed("comparing the files stopped"))?
+            .map_err(|e| failed(format!("{e:#}")))
     }
 
     /// The words of `query` that `Search` takes as filters, each with the query without it, for
@@ -1990,6 +2022,18 @@ mod tests {
         let e = file_text(&db, "/etc/passwd").unwrap_err();
         assert!(e.to_string().ends_with("is not an indexed file"), "{e}");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn similar_is_for_files_in_the_index_only() {
+        let dir = index::test_support::Scratch::new("bus-similar");
+        drop(dir.db());
+        let db: Db = crate::index::encryption::Live::open(&dir.join("i.sqlite")).unwrap();
+        let e = similar(&db, "/etc/passwd.md", 5).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "/etc/passwd.md has nothing in the index to compare"
+        );
     }
 
     #[test]

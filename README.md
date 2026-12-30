@@ -50,7 +50,7 @@ No `sudo` needed. For the terminal command and desktop search without the window
 vinosearch search "how do I rotate the signing key"
 vinosearch search "code: retry a failed download"    # source code only
 vinosearch search "pdfs from last week over 5 mb"     # by type, date and size
-vinosearch similar ~/Pictures/IMG_2041.jpg
+vinosearch similar ~/Pictures/IMG_2041.jpg            # or a document, for others like it
 vinosearch estimate ~/Documents                      # how long would indexing take?
 ```
 

@@ -16,7 +16,8 @@ mod rules;
 mod tests;
 mod vocabulary;
 
-pub(super) use conditions::{Condition, DATE, FileType, Sql, listed_kind};
+pub use conditions::listed_kind;
+pub(super) use conditions::{Condition, DATE, FileType, Sql};
 #[cfg(test)]
 pub(super) use conditions::{End, Side};
 pub(super) use dates::unix_time;

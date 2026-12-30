@@ -5,7 +5,7 @@ use crate::index::{self, Hit, Kind};
 use crate::ml::vision;
 use crate::search::results::{Found, found};
 use crate::{Settings, embedder, snippet};
-use anyhow::Result;
+use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -171,7 +171,7 @@ fn print_copies(hit: &Hit) {
 }
 
 pub fn similar(
-    image: PathBuf,
+    file: &Path,
     n: usize,
     min_score: Option<f32>,
     json: bool,
@@ -179,43 +179,28 @@ pub fn similar(
     s: &Settings,
 ) -> Result<bool> {
     let conn = index::open(&index::default_db()?)?;
-    let path = std::fs::canonicalize(&image).unwrap_or(image);
+    let path = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_owned());
     let key = path.to_string_lossy().into_owned();
-    let t0 = Instant::now();
-    let q = match index::image_vector(&conn, &key)? {
-        Some(v) => v,
-        None => {
-            let bytes = std::fs::read(&path)?;
-            let pixels = vision::prepare(&vision::load(&bytes)?)?;
-            let mut emb = embedder(openvino_dir, &s.device)?;
-            emb.image(&pixels)?
-        }
-    };
-    let t1 = Instant::now();
     let vectors = index::Vectors::load(&conn)?;
-    let with_the_image_itself = n + 1;
-    let hits = index::search(
-        &conn,
-        &vectors,
-        &q,
-        None,
-        Kind::Image,
-        with_the_image_itself,
-    )?;
-    eprintln!(
-        "vector {:.1} ms, search {:.1} ms",
-        (t1 - t0).as_secs_f64() * 1e3,
-        t1.elapsed().as_secs_f64() * 1e3
-    );
-    let shown = hits
-        .into_iter()
-        .filter(|h| h.path != key && min_score.is_none_or(|m| h.score >= m))
-        .take(n);
+    let t0 = Instant::now();
+    let mut hits = match index::similar(&conn, &vectors, &key, n)? {
+        Some(hits) => hits,
+        None if index::listed_kind(&path) == Kind::Image => {
+            let pixels = vision::prepare(&vision::load(&std::fs::read(&path)?)?)?;
+            let v = embedder(openvino_dir, &s.device)?.image(&pixels)?;
+            index::similar_images(&conn, &vectors, &key, &v, n)?
+        }
+        None => bail!(
+            "{key} has no text in the index to compare. Index its folder first; only images can be compared without."
+        ),
+    };
+    eprintln!("compared in {:.1} ms", t0.elapsed().as_secs_f64() * 1e3);
+    hits.retain(|h| min_score.is_none_or(|m| h.score >= m));
     if json {
-        print_json(&[], shown.collect())?;
+        print_json(&[], hits)?;
         return Ok(true);
     }
-    for hit in shown {
+    for hit in hits {
         println!("{:.3}  {}", hit.score, hit.path);
         print_copies(&hit);
     }

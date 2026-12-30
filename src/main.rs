@@ -102,9 +102,10 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Find indexed images visually similar to IMAGE.
+    /// Find indexed files like FILE: images for an image, code for code, text and documents for the rest.
     Similar {
-        image: PathBuf,
+        /// An indexed file, or any image.
+        file: PathBuf,
         /// Number of results.
         #[arg(short, default_value_t = 10)]
         n: usize,
@@ -392,11 +393,11 @@ fn run(cli: Cli) -> Result<bool> {
         }
         Command::ReadText { path } => cli::models::read_text(&path, openvino_dir, &s),
         Command::Similar {
-            image,
+            file,
             n,
             min_score,
             json,
-        } => cli::search::similar(image, n, min_score, json, openvino_dir, &s),
+        } => cli::search::similar(&file, n, min_score, json, openvino_dir, &s),
         Command::Extract { .. }
         | Command::FlatpakExports { .. }
         | Command::FlatpakUpdate { .. } => {
