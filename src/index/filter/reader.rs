@@ -1,14 +1,14 @@
 //! Finding the filters in a query: a file type first, phrases right after it
 //! or at the end, and what to leave out. What's between is searched for.
 
+use super::Indexed;
 use super::conditions::{Condition, FileType};
 use super::dates::ends_in_month;
-use super::folders::Folders;
 use super::removal::Layout;
 use super::rules::{self, Phrase, Rule};
 use super::vocabulary::{
     ABOUT, AND, ANY_TYPE, EXCLUDING, IN, JOINING_EXCLUSION, LISTING, NOT, OR, PIECES_OF_CODE,
-    QUESTIONS, REVERSING, SCREENSHOT, TYPES,
+    QUESTIONS, REVERSING, SCREENSHOT, TAKEN, TYPES,
 };
 use std::ops::Range;
 
@@ -25,8 +25,13 @@ pub fn may_name_a_folder(text: &str) -> bool {
     text.split_whitespace().any(|w| plain(w) == IN)
 }
 
+pub fn may_name_a_camera(text: &str) -> bool {
+    text.split_whitespace()
+        .any(|w| TAKEN.contains(&plain(w).as_str()))
+}
+
 /// None when `text` has no filters.
-pub fn read(text: &str, now: i64, folders: &Folders) -> Option<Read> {
+pub fn read(text: &str, now: i64, indexed: &Indexed) -> Option<Read> {
     let typed: Vec<&str> = text.split_whitespace().collect();
     let lowercase: Vec<String> = typed.iter().map(|w| plain(w)).collect();
     let words: Vec<&str> = lowercase.iter().map(String::as_str).collect();
@@ -40,8 +45,9 @@ pub fn read(text: &str, now: i64, folders: &Folders) -> Option<Read> {
         typed: &typed,
         words: &words,
         of_media: file_type.is_some_and(FileType::has_length),
+        of_images: file_type == Some(FileType::Image),
         now,
-        folders,
+        indexed,
         rules: rules::FOR_FILES,
     };
 
@@ -91,7 +97,7 @@ pub fn read(text: &str, now: i64, folders: &Folders) -> Option<Read> {
 
 /// As `read`, for the query after `code:`. The type is code, so none is
 /// looked for, and nothing can be left out.
-pub fn read_code(text: &str, now: i64, folders: &Folders) -> Option<Read> {
+pub fn read_code(text: &str, now: i64, indexed: &Indexed) -> Option<Read> {
     let typed: Vec<&str> = text.split_whitespace().collect();
     let lowercase: Vec<String> = typed.iter().map(|w| plain(w)).collect();
     let words: Vec<&str> = lowercase.iter().map(String::as_str).collect();
@@ -100,8 +106,9 @@ pub fn read_code(text: &str, now: i64, folders: &Folders) -> Option<Read> {
         typed: &typed,
         words: &words,
         of_media: false,
+        of_images: false,
         now,
-        folders,
+        indexed,
         rules: if QUESTIONS.contains(words.first()?) {
             rules::FOR_A_QUESTION_ABOUT_CODE
         } else {
@@ -173,8 +180,9 @@ struct Reader<'a> {
     /// The words no filter has taken.
     left: Range<usize>,
     of_media: bool,
+    of_images: bool,
     now: i64,
-    folders: &'a Folders,
+    indexed: &'a Indexed,
     rules: &'static [Rule],
 }
 
@@ -230,8 +238,9 @@ impl Reader<'_> {
         let phrase = Phrase {
             words: &self.words[at.clone()],
             of_media: self.of_media,
+            of_images: self.of_images,
             now: self.now,
-            folders: self.folders,
+            indexed: self.indexed,
         };
         let conditions = self.rules.iter().find_map(|rule| rule(&phrase))?;
         Some((at, conditions))

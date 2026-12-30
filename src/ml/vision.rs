@@ -82,7 +82,7 @@ impl std::fmt::Display for NoDecoder {
 impl std::error::Error for NoDecoder {}
 
 /// An ISO base media file whose major brand is HEIF (`ftyp` at byte 4).
-fn is_heif(bytes: &[u8]) -> bool {
+pub fn is_heif(bytes: &[u8]) -> bool {
     bytes.len() >= 12
         && &bytes[4..8] == b"ftyp"
         && matches!(

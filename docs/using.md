@@ -30,6 +30,9 @@ Say what kind of file you want in the query and vinoSearch filters by it. The wo
 | Size | `over 5 mb`, `under 100 kb`, `larger than 1 gb`, `smaller than 2 mb` |
 | Modified date | `from today`, `from yesterday`, `from last week`, `from this month`, `from the last 3 days`, `since yesterday`, `older than 2 years` |
 | Month or year | `from march 2024`, `from 2024`, `since march`, `before 2023`, `between march and june 2023`, `modified in 2024` |
+| Photo taken | `taken in june 2024`, `taken last week`, `taken before 2020`, in a query that starts with `photos`, `pictures` or `images` |
+| Camera | `taken with my iphone`, `shot on a canon eos r6`, in the same queries |
+| Resolution | `over 12 megapixels`, `under 2 mp` |
 | Folder | `in Downloads`: an indexed folder, or one directly inside it |
 | Left out | `not screenshots`, `except invoices`, `excluding videos`, in a query that starts with a type or `files` |
 | Length | `longer than 10 minutes`, `shorter than 1 hour`; `over 10 minutes` after `videos` or `audio files` |
@@ -41,7 +44,8 @@ Say what kind of file you want in the query and vinoSearch filters by it. The wo
 - "revenue in 2024" is searched as typed, since the year is usually about the content. Use `from 2024` or `modified in 2024` to filter.
 - Folder names can be in any case. If two folders share a name, both are searched. "borrow checker in rust" is limited to a folder called `rust` if you have one. To search for the exact words instead, put the query in quotes.
 - A MB is 1,000,000 bytes.
-- Dates are when the file was last modified, not when a photo was taken.
+- Dates are when a photo was taken, if the photo says, and otherwise when the file was last modified. `modified` always means the file, and `taken` leaves out photos with no date in them, such as most screenshots.
+- A camera only counts if a photo in the index was taken with it, so "photos taken with grandma" is searched as typed. The maker, the model or part of either will do.
 - Only indexed files are found, so "videos over 1 gb" needs audio and video turned on in **File types**.
 - `except invoices` leaves out files with "invoice" or "invoices" in their name. Files that only mention invoices stay. List several with `and`: "pdfs except invoices and receipts".
 - `not screenshots` leaves out images whose name or folder says "screenshot". A renamed screenshot still shows.
