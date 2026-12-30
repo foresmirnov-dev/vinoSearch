@@ -349,13 +349,6 @@ pub fn chunk(text: &str) -> Vec<(usize, String)> {
         if split_here && rest.trim().chars().count() < MIN_TAIL_CHARS && !rest.trim().is_empty() {
             let (last_line, last_text) = out.pop().expect("split pushed at least one chunk");
             let combined = format!("{last_text}{rest}");
-            if Size::of(&combined).fits() {
-                cur.push_str(&combined);
-                cur.push('\n');
-                size = Size::of(&cur);
-                start = last_line;
-                continue;
-            }
             let mid = balanced_cut(&combined);
             out.push((last_line, combined[..mid].to_string()));
             cur.push_str(&combined[mid..]);
