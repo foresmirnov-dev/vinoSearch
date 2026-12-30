@@ -22,7 +22,7 @@ Image indexing is disabled by default. When enabled, images are embedded directl
 - HEIC and AVIF photos are converted to JPEG in a private temporary directory via `libheif`'s `heif-convert` (`libheif-tools` on Fedora, `libheif-examples` on Debian/Ubuntu, `libheif` on Arch). If `heif-convert` is missing, those photos are skipped and automatically picked up once it is installed.
 - Visible text inside images is extracted via [OCR](#ocr) so screenshots and receipts match by their words as well as visually.
 - Near-duplicate grouping (`dupes::collapse`) collapses copies, resized exports, edits, and burst shots under the best-scoring image as `(+N similar)` in KRunner and GNOME Shell.
-- `vinosearch similar <image>` finds visually similar indexed photos by image-to-image similarity (use `--min-score` to filter results).
+- `vinosearch similar <image>` finds visually similar indexed photos by image-to-image similarity (use `--min-score` to filter results). See [Similar files](#similar-files) for the rest.
 
 ### Documents
 
@@ -76,6 +76,15 @@ Queries combine vector similarity and FTS5 lookups:
 - Filters pick the files before the best chunks are taken, so a match that would have ranked too low without them is still found.
 - Size and modified date come from the index, and length from what `ffprobe` reported when the file was indexed.
 - A query of filters alone is answered from SQLite without loading the model. Its results stay newest first, whatever was opened before.
+
+## Similar files
+
+`vinosearch similar <file>` and [`Similar` over D-Bus](dbus.md#devvinosearchcontrol1) list the indexed files most like one that is indexed, using the vectors already stored. No model is loaded.
+
+- An image is compared with images, code with code, and text, documents and sessions with each other. Audio and video are not compared.
+- A file's chunks are averaged, and files are ranked by how close their averages are. Each result points at the chunk closest to the average of the file you asked about.
+- Scores run high, since all the text in an index has something in common. In a test on project docs, other files had a median of 0.78 and two halves of one document 0.92. The order says more than the number.
+- An image that isn't indexed is embedded first, by the CLI only. Other files have to be indexed.
 
 ## OCR
 

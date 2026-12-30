@@ -18,7 +18,8 @@ mod vocabulary;
 
 #[cfg(test)]
 pub(super) use conditions::Side;
-pub(super) use conditions::{Condition, FileType, Sql, listed_kind};
+pub use conditions::listed_kind;
+pub(super) use conditions::{Condition, FileType, Sql};
 
 use super::{Kind, scope};
 use anyhow::Result;

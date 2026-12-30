@@ -47,7 +47,7 @@ Because GNOME Shell ignores `~/.local/share` for search providers, `vinosearch i
 
 ## `dev.vinosearch.Control1`
 
-`Status` reads shared worker state, `RecentFiles`, `Filters` and the past-search methods use SQLite directly, and mutating methods enqueue work. `Search` waits for the worker if indexing or loading models, and `FileText` extracts documents on a dedicated thread. Errors return `org.freedesktop.DBus.Error.Failed`.
+`Status` reads shared worker state, `RecentFiles`, `Filters` and the past-search methods use SQLite directly, and mutating methods enqueue work. `Search` waits for the worker if indexing or loading models. `FileText` and `Similar` run on a thread of their own. Errors return `org.freedesktop.DBus.Error.Failed`.
 
 | Method | Signature | Description |
 |---|---|---|
@@ -68,6 +68,7 @@ Because GNOME Shell ignores `~/.local/share` for search providers, `vinosearch i
 | `LargestFolders` | `(u limit) → a(st)` | Returns up to `limit` non-overlapping subfolders with the most chunks as `(path, chunks)`. |
 | `RecentFiles` | `(u limit) → a(ssx)` | Returns up to `limit` (max 50) recent text files and documents as `(path, kind, mtime_unix)`. |
 | `Search` | `(s query, u limit) → a(ssdssux)` | Full search (max 100 per kind) returning `(path, kind, score, snippet, unit, at, mtime_unix)`. `kind` is `text`, `document`, `session`, `media`, `image`, or `code`. |
+| `Similar` | `(s path, u limit) → a(ssdssux)` | The indexed files most like the indexed one at `path`, best first (max 100), as `Search` returns them. Nothing is left out for a low score. Needs no model. Fails if `path` has nothing in the index to compare; audio and video never do. |
 | `Filters` | `(s query) → a(ss)` | The words of `query` that are read as [filters](using.md#filters), in order, as `(filter, query_without_it)`. The second is empty when nothing is left. |
 | `Searches` | `() → a(ssb)` | The search window's past searches as `(query, filters, saved)`: saved ones, then up to 50 recent ones, each newest first. `filters` is text the window wrote, empty for none. |
 | `RememberSearch` | `(s query, s filters) → ()` | Adds a recent search, or moves it to the top. Leaves a saved one as it is, and does nothing while `remember_searches` is off. |
