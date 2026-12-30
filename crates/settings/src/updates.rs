@@ -200,7 +200,11 @@ mod tests {
 
     #[test]
     fn a_build_from_source_has_nothing_to_run() {
-        assert_eq!(VERSION, "dev", "tests are never stamped");
+        // The release workflow runs the tests stamped.
+        if option_env!("VINOSEARCH_VERSION").is_some() {
+            return;
+        }
+        assert_eq!(VERSION, "dev");
         assert_eq!(upgrade(), None);
     }
 }
