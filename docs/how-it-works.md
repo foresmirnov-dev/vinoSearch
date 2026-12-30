@@ -28,11 +28,12 @@ Image indexing is disabled by default. When enabled, images are embedded directl
 
 Document indexing is disabled by default because document directories often contain financial statements, tax forms, and bank exports whose extracted text stays readable in the index unless [Encryption at rest](#encryption-at-rest) is enabled. Turning documents off drops them from the index.
 
-Supported formats: PDF (per-page text), Word, PowerPoint, Excel, and OpenDocument (including macro/template variants and `.fodt`/`.fodp`), legacy `.doc`/`.ppt`, RTF, EPUB, SRT/WebVTT subtitles, and CSV/TSV. Spreadsheet and CSV chunks prepend the header row.
+Supported formats: PDF (per-page text), Word, PowerPoint, Excel, and OpenDocument (including macro/template variants and `.fodt`/`.fodp`), legacy `.doc`/`.ppt`, RTF, EPUB, SRT/WebVTT subtitles, CSV/TSV, and Jupyter notebooks. Spreadsheet and CSV chunks prepend the header row.
 
 - Repeated running headers, footers, and page numbers are stripped from PDFs during extraction.
 - Scanned PDFs without a text layer are OCR'd page by page when poppler (`pdfinfo` and `pdftoppm`, from `poppler-utils` or `poppler`) is installed.
 - Long documents index their initial sections immediately and finish remaining parts in the background so one large book does not block smaller files.
+- Jupyter notebooks (`.ipynb`) index their markdown and code cells, not their outputs, and results name the cell. They come up in normal searches, not `code:` ones, but `.gitignore`, secret filenames, keys, and API tokens leave them out as they do code.
 - Each document parses in a memory- and CPU-limited child process (`vinosearch extract`). Unparseable files are skipped until modified.
 
 ### Code

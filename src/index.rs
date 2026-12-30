@@ -228,6 +228,11 @@ impl FileTypes {
         (&self.sessions_dirs, self.sessions)
     }
 
+    /// A notebook is a document, so a plain search finds it, but is left out by
+    /// the same names and ignore files as code (pinned by
+    /// `tests::a_notebook_is_a_document_even_with_code_on`,
+    /// `tests::a_notebook_named_for_secrets_is_not_taken`,
+    /// `tests::a_git_ignored_notebook_is_not_taken`).
     pub fn kind(&self, path: &Path) -> Option<Kind> {
         let session = crate::extract::is_session(path);
         if !session && self.in_sessions_dir(path) {
@@ -243,7 +248,8 @@ impl FileTypes {
             return (self.code && !self.ignores.0.left_out(path)).then_some(Kind::Code);
         }
         if self.documents && crate::extract::is_document(path) {
-            return Some(Kind::Document);
+            let left_out = crate::extract::is_notebook(path) && self.ignores.0.left_out(path);
+            return (!left_out).then_some(Kind::Document);
         }
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
         if self.media && crate::config::MEDIA_EXTENSIONS.contains(&ext.as_str()) {
@@ -2273,6 +2279,42 @@ mod tests {
             ]
         );
         assert_eq!(largest_folders(&conn, 1).unwrap().len(), 1);
+    }
+
+    fn documents_on_and_code(on: bool) -> FileTypes {
+        let mut formats = Formats::default();
+        formats.documents.enabled = Some(true);
+        formats.code.enabled = Some(on);
+        FileTypes::new(&formats).unwrap()
+    }
+
+    #[test]
+    fn a_notebook_is_a_document_even_with_code_on() {
+        let path = Path::new("/r/churn.ipynb");
+        for code in [false, true] {
+            let types = documents_on_and_code(code);
+            assert_eq!(types.kind(path), Some(Kind::Document));
+        }
+        assert_eq!(FileTypes::default().kind(path), None);
+    }
+
+    #[test]
+    fn a_notebook_named_for_secrets_is_not_taken() {
+        let types = documents_on_and_code(false);
+        assert_eq!(types.kind(Path::new("/r/credentials.ipynb")), None);
+        let pdf = Path::new("/r/credentials.pdf");
+        assert_eq!(types.kind(pdf), Some(Kind::Document));
+    }
+
+    #[test]
+    fn a_git_ignored_notebook_is_not_taken() {
+        let repo = Scratch::new("notebook-ignored");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::write(repo.join(".gitignore"), "scratch.ipynb\n").unwrap();
+        let types = documents_on_and_code(false);
+        assert_eq!(types.kind(&repo.join("scratch.ipynb")), None);
+        let kept = types.kind(&repo.join("report.ipynb"));
+        assert_eq!(kept, Some(Kind::Document));
     }
 
     #[test]

@@ -277,7 +277,14 @@ pub fn unwanted(text: &str) -> Option<&'static str> {
         Some("generated")
     } else if minified(text) {
         Some("minified")
-    } else if private_key(text) {
+    } else {
+        secret(text)
+    }
+}
+
+/// What of someone's secrets `text` holds, if any.
+pub fn secret(text: &str) -> Option<&'static str> {
+    if private_key(text) {
         Some("holds a private key")
     } else if token(text) {
         Some("holds an API token")

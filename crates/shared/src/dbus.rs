@@ -114,7 +114,7 @@ pub mod status {
     /// The indexing job is the rest of a long document.
     pub const INDEXING_REST: &str = "indexing_rest";
     /// Documents indexed in part, next first, at most PARTIAL_MAX: `a(sstt)` of (path, unit, parts
-    /// in, parts in all); unit is "page", "slide", "chapter" or "part".
+    /// in, parts in all); unit is "page", "slide", "chapter", "cell" or "part".
     pub const PARTIAL: &str = "partial";
     pub const PARTIAL_MAX: usize = 100;
     /// Each root's last walk since the runner started, as asked by Reindex: `a(stts)` of (root,

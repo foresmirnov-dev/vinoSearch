@@ -18,7 +18,7 @@ pub struct Found {
     pub kind: String,
     pub score: f64,
     pub snippet: String,
-    /// "line", "page", "slide", "second" (media, counted from 0), ... or empty.
+    /// "line", "page", "slide", "cell", "second" (media, counted from 0), ... or empty.
     pub unit: String,
     /// The match's number in `unit`; 0 for none.
     pub at: u32,
