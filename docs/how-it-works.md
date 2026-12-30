@@ -21,6 +21,7 @@ Image indexing is disabled by default. When enabled, images are embedded directl
 - Turning images on scans all roots for photos (download the vision encoder first via `vinosearch fetch-model` or the Model page); turning them off removes them from the index.
 - HEIC and AVIF photos are converted to JPEG in a private temporary directory via `libheif`'s `heif-convert` (`libheif-tools` on Fedora, `libheif-examples` on Debian/Ubuntu, `libheif` on Arch). If `heif-convert` is missing, those photos are skipped and automatically picked up once it is installed.
 - Visible text inside images is extracted via [OCR](#ocr) so screenshots and receipts match by their words as well as visually.
+- The camera, date taken, and size are read from each photo's header for [filters](using.md#filters). HEIC and AVIF need no decoder for this. Photos indexed by an older version are filled in while the service is idle, without running the model again. GPS coordinates are not read.
 - Near-duplicate grouping (`dupes::collapse`) collapses copies, resized exports, edits, and burst shots under the best-scoring image as `(+N similar)` in KRunner and GNOME Shell.
 - `vinosearch similar <image>` finds visually similar indexed photos by image-to-image similarity (use `--min-score` to filter results).
 
