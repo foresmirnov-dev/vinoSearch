@@ -898,9 +898,11 @@ fn image_chunks<E: Embed>(
         Err(e) => {
             eprintln!("skip {}: {e:#}", seen.path.display());
             seen.record(conn, &content.hash)?;
-            return Ok(ControlFlow::Break(Outcome::Unreadable {
-                no_decoder: e.downcast_ref::<crate::ml::vision::NoDecoder>().is_some(),
-            }));
+            let no_decoder = e.downcast_ref::<crate::ml::vision::NoDecoder>().is_some();
+            if no_decoder {
+                purge::skipped_without_decoder(conn)?;
+            }
+            return Ok(ControlFlow::Break(Outcome::Unreadable { no_decoder }));
         }
     };
     let picture = emb.image(&pixels)?;
