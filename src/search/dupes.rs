@@ -7,7 +7,7 @@
 //! (`bench/near_duplicates.py`).
 
 use crate::index::{Hit, Kind};
-use image::{ImageDecoder, ImageReader};
+use image::ImageReader;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
@@ -177,54 +177,11 @@ fn without_size_suffix(s: &str) -> Option<&str> {
 /// alone. Decoded under indexing's limits: the same files, in the same
 /// process.
 fn look(path: &Path) -> Option<Look> {
-    let mut reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_alloc = Some(vinosearch_shared::limits::MAX_DECODED_BYTES);
-    reader.limits(limits);
-    let mut decoder = reader.into_decoder().ok()?;
-    let size = decoder.dimensions();
-    let camera = decoder
-        .exif_metadata()
-        .ok()
-        .flatten()
-        .is_some_and(|e| names_camera(&e));
-    Some(Look { size, camera })
-}
-
-/// Whether EXIF (a TIFF structure, optionally after `Exif\0\0`) has Make
-/// (0x010F) or Model (0x0110) in its first IFD.
-fn names_camera(exif: &[u8]) -> bool {
-    let t = exif.strip_prefix(b"Exif\0\0").unwrap_or(exif);
-    let le = match t.get(..4) {
-        Some(b"II*\0") => true,
-        Some(b"MM\0*") => false,
-        _ => return false,
-    };
-    let u16_at = |i: usize| {
-        t.get(i..i + 2).map(|b| {
-            let b = [b[0], b[1]];
-            if le {
-                u16::from_le_bytes(b)
-            } else {
-                u16::from_be_bytes(b)
-            }
-        })
-    };
-    let u32_at = |i: usize| {
-        t.get(i..i + 4).map(|b| {
-            let b = [b[0], b[1], b[2], b[3]];
-            if le {
-                u32::from_le_bytes(b)
-            } else {
-                u32::from_be_bytes(b)
-            }
-        })
-    };
-    let Some(ifd) = u32_at(4).map(|o| o as usize) else {
-        return false;
-    };
-    let Some(n) = u16_at(ifd) else { return false };
-    (0..usize::from(n)).any(|i| matches!(u16_at(ifd + 2 + 12 * i), Some(0x010F | 0x0110)))
+    let photo = crate::extract::photo::header(ImageReader::open(path).ok()?)?;
+    Some(Look {
+        size: (photo.width, photo.height),
+        camera: !photo.camera.is_empty(),
+    })
 }
 
 /// The share of two images' THUMB-square grey thumbnails more than
@@ -579,16 +536,5 @@ mod tests {
         assert_ne!(base("beach"), base("beach2"));
         assert_ne!(base("IMG_2041"), base("IMG_2042"));
         assert_ne!(base("plan (draft)"), base("plan"));
-    }
-
-    #[test]
-    fn exif_naming_a_camera() {
-        let little_endian_make_only =
-            b"Exif\0\0II*\0\x08\0\0\0\x01\0\x0f\x01\x02\0\x06\0\0\0\x1a\0\0\0";
-        assert!(names_camera(little_endian_make_only));
-        let orientation_only = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0";
-        assert!(!names_camera(orientation_only));
-        assert!(!names_camera(b"Exif\0\0junk"));
-        assert!(!names_camera(b"II*\0\xff\xff\0\0"));
     }
 }

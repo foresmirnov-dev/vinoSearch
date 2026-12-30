@@ -86,6 +86,7 @@ pub enum Measure {
     /// Only for audio and video: "recipes under 30 minutes" is about cooking.
     LengthOfMedia,
     Age,
+    Pixels,
 }
 
 pub struct Comparison {
@@ -102,19 +103,20 @@ const fn comparison(
     Comparison { words, side, of }
 }
 
-const SIZE_OR_LENGTH: &[Measure] = &[Measure::Size, Measure::LengthOfMedia];
+const AMOUNT: &[Measure] = &[Measure::Size, Measure::LengthOfMedia, Measure::Pixels];
+const BULK: &[Measure] = &[Measure::Size, Measure::Pixels];
 
 pub const COMPARISONS: &[Comparison] = &[
-    comparison(&["over"], Side::Over, SIZE_OR_LENGTH),
-    comparison(&["above"], Side::Over, SIZE_OR_LENGTH),
-    comparison(&["more", "than"], Side::Over, SIZE_OR_LENGTH),
-    comparison(&["under"], Side::Under, SIZE_OR_LENGTH),
-    comparison(&["below"], Side::Under, SIZE_OR_LENGTH),
-    comparison(&["less", "than"], Side::Under, SIZE_OR_LENGTH),
-    comparison(&["larger", "than"], Side::Over, &[Measure::Size]),
-    comparison(&["bigger", "than"], Side::Over, &[Measure::Size]),
-    comparison(&["greater", "than"], Side::Over, &[Measure::Size]),
-    comparison(&["smaller", "than"], Side::Under, &[Measure::Size]),
+    comparison(&["over"], Side::Over, AMOUNT),
+    comparison(&["above"], Side::Over, AMOUNT),
+    comparison(&["more", "than"], Side::Over, AMOUNT),
+    comparison(&["under"], Side::Under, AMOUNT),
+    comparison(&["below"], Side::Under, AMOUNT),
+    comparison(&["less", "than"], Side::Under, AMOUNT),
+    comparison(&["larger", "than"], Side::Over, BULK),
+    comparison(&["bigger", "than"], Side::Over, BULK),
+    comparison(&["greater", "than"], Side::Over, BULK),
+    comparison(&["smaller", "than"], Side::Under, BULK),
     comparison(&["longer", "than"], Side::Over, &[Measure::Length]),
     comparison(&["shorter", "than"], Side::Under, &[Measure::Length]),
     comparison(&["older", "than"], Side::Over, &[Measure::Age]),
@@ -130,6 +132,7 @@ pub const SIZES: Units = &[
     (&["mb", "megabyte", "megabytes"], 1e6),
     (&["gb", "gigabyte", "gigabytes"], 1e9),
 ];
+pub const RESOLUTIONS: Units = &[(&["mp", "megapixel", "megapixels"], 1e6)];
 pub const LENGTHS: Units = &[
     (&["second", "seconds", "sec", "secs"], 1.0),
     (&["minute", "minutes", "min", "mins"], 60.0),
@@ -250,6 +253,10 @@ pub const IN: &str = "in";
 pub const TO: &str = "to";
 pub const OR: &str = "or";
 
+pub const TAKEN: &[&str] = &["taken", "shot"];
+pub const TAKEN_WITH: &[&str] = &["with", "on"];
+/// Before a camera, which it's no part of.
+pub const DETERMINERS: &[&str] = &["a", "an", "my", "the"];
 pub const MODIFIED: &[&str] = &["modified", "changed", "edited"];
 pub const FROM: &str = "from";
 pub const SINCE: &str = "since";

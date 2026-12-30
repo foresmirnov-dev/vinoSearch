@@ -16,10 +16,11 @@ mod rules;
 mod tests;
 mod vocabulary;
 
-#[cfg(test)]
-pub(super) use conditions::Side;
 pub use conditions::listed_kind;
-pub(super) use conditions::{Condition, FileType, Sql};
+pub(super) use conditions::{Condition, DATE, FileType, Sql};
+#[cfg(test)]
+pub(super) use conditions::{End, Side};
+pub(super) use dates::unix_time;
 
 use super::{Kind, scope};
 use anyhow::Result;
@@ -52,6 +53,38 @@ impl Filter {
     }
 }
 
+/// What of the index a query can name.
+#[derive(Default)]
+pub struct Indexed {
+    folders: Folders,
+    /// As `photos::camera_words`.
+    cameras: Vec<String>,
+}
+
+impl Indexed {
+    /// Looked up only for a query that may name one.
+    fn named_in(conn: &Connection, query: &str) -> Result<Self> {
+        let mut indexed = Self::default();
+        if reader::may_name_a_folder(query) {
+            indexed.folders = Folders::indexed(conn)?;
+        }
+        if reader::may_name_a_camera(query) {
+            indexed.cameras = super::photos::cameras(conn)?;
+        }
+        Ok(indexed)
+    }
+
+    /// Whether one's name has `words` in a row.
+    fn has_camera(&self, words: &str) -> bool {
+        let words = format!(" {words} ");
+        !words.trim().is_empty()
+            && self
+                .cameras
+                .iter()
+                .any(|c| format!(" {c} ").contains(&words))
+    }
+}
+
 /// A query as it is searched.
 #[derive(Debug)]
 pub struct Query {
@@ -68,32 +101,24 @@ pub struct Query {
 pub type Removable = (String, String);
 
 impl Query {
-    /// With no index at hand, so "in Downloads" is not read as a folder.
+    /// With no index at hand, so "in Downloads" is not read as a folder nor
+    /// "taken with my iphone" as a camera.
     pub fn parse(query: &str) -> Self {
-        Self::parse_at(query, super::opened::now(), &Folders::default())
+        Self::parse_at(query, super::opened::now(), &Indexed::default())
     }
 
-    /// With the folders in the index, looked up only for a query that may
-    /// name one.
+    /// With the folders and cameras in the index.
     pub fn parse_for(conn: &Connection, query: &str) -> Result<Self> {
-        let folders = Self::folders_for(conn, query)?;
-        Ok(Self::parse_at(query, super::opened::now(), &folders))
+        let indexed = Indexed::named_in(conn, query)?;
+        Ok(Self::parse_at(query, super::opened::now(), &indexed))
     }
 
-    fn folders_for(conn: &Connection, query: &str) -> Result<Folders> {
-        if reader::may_name_a_folder(query) {
-            Folders::indexed(conn)
-        } else {
-            Ok(Folders::default())
-        }
-    }
-
-    fn parse_at(query: &str, now: i64, folders: &Folders) -> Self {
+    fn parse_at(query: &str, now: i64, indexed: &Indexed) -> Self {
         let (text, kinds) = scope(query);
         let read = if kinds == [Kind::Code] {
-            reader::read_code(text, now, folders)
+            reader::read_code(text, now, indexed)
         } else {
-            reader::read(text, now, folders)
+            reader::read(text, now, indexed)
         };
         let read = read.unwrap_or_else(|| reader::Read {
             text: text.to_owned(),
@@ -110,16 +135,16 @@ impl Query {
 
     /// The filters in `query`, in order.
     pub fn removable(conn: &Connection, query: &str) -> Result<Vec<Removable>> {
-        let folders = Self::folders_for(conn, query)?;
-        Ok(Self::removable_at(query, super::opened::now(), &folders))
+        let indexed = Indexed::named_in(conn, query)?;
+        Ok(Self::removable_at(query, super::opened::now(), &indexed))
     }
 
-    fn removable_at(query: &str, now: i64, folders: &Folders) -> Vec<Removable> {
-        let parsed = Self::parse_at(query, now, folders);
+    fn removable_at(query: &str, now: i64, indexed: &Indexed) -> Vec<Removable> {
+        let parsed = Self::parse_at(query, now, indexed);
         let of_code = parsed.kinds == [Kind::Code];
         let prefix = if of_code { "code: " } else { "" };
         let read = |wording: &str| {
-            let got = Self::parse_at(&format!("{prefix}{wording}"), now, folders);
+            let got = Self::parse_at(&format!("{prefix}{wording}"), now, indexed);
             removal::Reading {
                 text: got.text,
                 taken: got.taken,
