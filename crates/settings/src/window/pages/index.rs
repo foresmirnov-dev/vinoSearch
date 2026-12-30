@@ -166,9 +166,10 @@ impl SettingsWindow {
             if s.no_decoder > 0 {
                 Row::new("Skipped")
                     .help(&format!(
-                        "{} photos skipped. HEIC and AVIF files require heif-convert ({}).",
+                        "{} images skipped. HEIC and AVIF files require heif-convert ({}), SVG files rsvg-convert ({}).",
                         count(s.no_decoder),
-                        config::HEIF_CONVERT_PACKAGES
+                        config::HEIF_CONVERT_PACKAGES,
+                        config::RSVG_CONVERT_PACKAGES
                     ))
                     .tone(Tone::Warn)
                     .show(ui, |_, _| {});

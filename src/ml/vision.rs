@@ -6,6 +6,7 @@
 //! soft token pools 3x3 patches), then cut into patches and padded to
 //! `PATCHES`, which is the static vision encoder's input shape.
 
+use crate::extract::svg;
 use anyhow::{Context, Result, bail};
 use image::{DynamicImage, ImageDecoder, ImageReader, RgbImage, imageops::FilterType};
 use std::io::{Cursor, Write};
@@ -67,15 +68,19 @@ const ANTIALIASED_BICUBIC: FilterType = FilterType::CatmullRom;
 /// An image this build has no decoder for, told apart from a broken file so the indexer can count
 /// it.
 #[derive(Debug)]
-pub struct NoDecoder;
+pub enum NoDecoder {
+    Heif,
+    Svg,
+}
 
 impl std::fmt::Display for NoDecoder {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(
-            f,
-            "needs a HEIF decoder: install heif-convert ({})",
-            vinosearch_shared::config::HEIF_CONVERT_PACKAGES
-        )
+        use vinosearch_shared::config::{HEIF_CONVERT_PACKAGES, RSVG_CONVERT_PACKAGES};
+        let (tool, packages) = match self {
+            NoDecoder::Heif => ("heif-convert", HEIF_CONVERT_PACKAGES),
+            NoDecoder::Svg => ("rsvg-convert", RSVG_CONVERT_PACKAGES),
+        };
+        write!(f, "needs {tool} installed ({packages})")
     }
 }
 
@@ -104,13 +109,7 @@ pub fn is_heif(bytes: &[u8]) -> bool {
 pub fn heif_convert() -> Option<&'static Path> {
     static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
     FOUND
-        .get_or_init(|| {
-            std::env::var_os("PATH").and_then(|path| {
-                std::env::split_paths(&path)
-                    .map(|d| d.join("heif-convert"))
-                    .find(|p| p.is_file())
-            })
-        })
+        .get_or_init(|| crate::proc::on_path("heif-convert"))
         .as_deref()
 }
 
@@ -152,9 +151,8 @@ const HEIF_CPU_SECONDS: u64 = 60;
 /// applies rotation and mirroring.
 fn load_heif(bytes: &[u8]) -> Result<RgbImage> {
     use std::io::Read;
-    use std::os::unix::process::CommandExt;
     let Some(tool) = heif_convert() else {
-        return Err(NoDecoder.into());
+        return Err(NoDecoder::Heif.into());
     };
     let dir = fresh_dir(&heif_scratch()?)?;
     let converted = (|| -> Result<Vec<u8>> {
@@ -168,24 +166,7 @@ fn load_heif(bytes: &[u8]) -> Result<RgbImage> {
             .write_all(bytes)?;
         let mut cmd = std::process::Command::new(tool);
         cmd.arg("-q").arg("90").arg("--").arg(&input).arg(&output);
-        // SAFETY: setrlimit is async-signal-safe and allocates nothing.
-        unsafe {
-            cmd.pre_exec(|| {
-                for (resource, value) in [
-                    (libc::RLIMIT_AS, HEIF_ADDRESS_SPACE),
-                    (libc::RLIMIT_CPU, HEIF_CPU_SECONDS),
-                ] {
-                    let lim = libc::rlimit {
-                        rlim_cur: value as libc::rlim_t,
-                        rlim_max: value as libc::rlim_t,
-                    };
-                    if libc::setrlimit(resource, &lim) != 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                }
-                Ok(())
-            });
-        }
+        crate::proc::limit(&mut cmd, HEIF_ADDRESS_SPACE, HEIF_CPU_SECONDS);
         crate::proc::run(cmd, &[], CONVERT_WALL).context("heif-convert")?;
         let first = dir.join(FIRST_OF_A_BURST);
         let path = if output.is_file() { output } else { first };
@@ -206,6 +187,9 @@ fn load_heif(bytes: &[u8]) -> Result<RgbImage> {
 pub fn load(bytes: &[u8]) -> Result<RgbImage> {
     if is_heif(bytes) {
         return load_heif(bytes);
+    }
+    if svg::is_svg(bytes) {
+        return svg::draw(bytes);
     }
     decode(bytes)
 }

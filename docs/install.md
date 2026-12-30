@@ -130,7 +130,7 @@ Invoke the CLI with `flatpak run dev.vinosearch.VinoSearch` (for example, `flatp
 - Flatpak leaves exported search providers disabled by default; enable them on the **Integration** page or with `integrate kde|gnome`.
 - `vinosearch menu` runs host launchers (`fuzzel`, `wofi`, `rofi`, `tofi`, `bemenu`, or `--launcher`) via `flatpak run dev.vinosearch.VinoSearch menu`.
 - Encryption seals the index key via host `systemd-creds` (`flatpak-spawn --host`), making `index.sqlite` and `index.key` interchangeable with native installs.
-- HEIC and AVIF photos are not indexed inside Flatpak because `heif-convert` is not in the runtime.
+- HEIC and AVIF photos are not indexed inside Flatpak because `heif-convert` is not in the runtime. SVG files are only indexed if the runtime has `rsvg-convert`.
 
 Run `flatpak uninstall dev.vinosearch.VinoSearch` to remove the Flatpak (add `--delete-data` to delete its index, models, and config).
 

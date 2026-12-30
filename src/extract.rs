@@ -21,6 +21,7 @@ mod pdf;
 pub mod photo;
 mod rtf;
 pub mod session;
+pub mod svg;
 
 use html::entity;
 pub use html::html;

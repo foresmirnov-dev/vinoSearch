@@ -123,13 +123,15 @@ const fn joined<const N: usize>(a: &[&'static str], b: &[&'static str]) -> [&'st
     out
 }
 
-/// HEIC, HEIF and AVIF need libheif's heif-convert installed; without
-/// it they are counted and skipped.
+/// HEIC, HEIF and AVIF need libheif's heif-convert installed, and SVG
+/// librsvg's rsvg-convert; without them they are counted and skipped.
 pub const DEFAULT_IMAGE_EXTENSIONS: &[&str] = &[
-    "jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "heic", "heif", "avif",
+    "jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "heic", "heif", "avif", "svg",
 ];
 pub const HEIF_CONVERT_PACKAGES: &str =
     "libheif-tools on Fedora, libheif-examples on Debian and Ubuntu, libheif on Arch";
+pub const RSVG_CONVERT_PACKAGES: &str =
+    "librsvg2-tools on Fedora, librsvg2-bin on Debian and Ubuntu, librsvg on Arch";
 
 pub fn index_share(percent: u8) -> Result<f64> {
     if !(1..=100).contains(&percent) {

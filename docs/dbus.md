@@ -108,7 +108,7 @@ Because GNOME Shell ignores `~/.local/share` for search providers, `vinosearch i
 | `cache_bytes` | `t` | Disk usage of OpenVINO's compiled-model cache. |
 | `last_checked` | `t` | Unix timestamp of the last root reconciliation (`0` if none yet). |
 | `last_indexed` | `t` | Unix timestamp of the last index update (`0` if none yet). |
-| `no_decoder` | `x` | Count of HEIC/HEIF/AVIF files skipped because `heif-convert` is missing. |
+| `no_decoder` | `x` | Count of HEIC/HEIF/AVIF files skipped because `heif-convert` is missing, and SVG files because `rsvg-convert` is. |
 | `model_changed` | `s` | Reason part of the index was dropped for re-indexing, or empty. |
 | `encrypted` | `b` | Whether the on-disk index is encrypted. |
 | `seal` | `s` | Sealing method: `tpm`, `host`, `keyring`, `memory`, or empty. |

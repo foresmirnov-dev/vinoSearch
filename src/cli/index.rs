@@ -93,9 +93,10 @@ fn index_root(conn: &mut Connection, emb: &mut Embedder, root: &Path, s: &Settin
     );
     if st.no_decoder > 0 {
         eprintln!(
-            "{} photos skipped: HEIC and AVIF need heif-convert installed ({})",
+            "{} images skipped: HEIC and AVIF need heif-convert ({}), SVG needs rsvg-convert ({})",
             st.no_decoder,
-            config::HEIF_CONVERT_PACKAGES
+            config::HEIF_CONVERT_PACKAGES,
+            config::RSVG_CONVERT_PACKAGES
         );
     }
     Ok(())
