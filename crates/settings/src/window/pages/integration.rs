@@ -73,20 +73,6 @@ impl SettingsWindow {
                         None,
                     );
                 });
-                let mut title_bar = self.config.system_title_bar();
-                let mut colors = self.config.system_colors();
-                if self.config_broken.is_none()
-                    && vino_ui::window::desktop_group(
-                        ui,
-                        &mut title_bar,
-                        &mut self.app_title_bar,
-                        &mut colors,
-                    )
-                {
-                    self.config.system_title_bar = title_bar.then_some(true);
-                    self.config.system_colors = colors.then_some(true);
-                    self.save_config();
-                }
                 let mut reminders = self.config.update_reminders();
                 let mut install = self.config.auto_update == Some(true);
                 if self.config_broken.is_none()

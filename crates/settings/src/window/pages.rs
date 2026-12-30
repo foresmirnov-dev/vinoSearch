@@ -1,5 +1,6 @@
 //! The settings pages: one file each, drawing into the window's state.
 
+mod appearance;
 mod file_types;
 mod folders;
 mod hardware;

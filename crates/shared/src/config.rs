@@ -12,6 +12,7 @@
 //! player = "mpv --start={seconds} {file}"
 //! rank_opened = true
 //! remember_searches = true
+//! theme = "system"
 //! system_title_bar = true
 //! system_colors = true
 //!
@@ -185,6 +186,10 @@ pub struct Config {
     /// saved ones [default: true].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remember_searches: Option<bool>,
+    /// Light/dark/system theme for the settings and search windows
+    /// (`"system"`, `"light"`, or `"dark"`) [default: `"system"`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
     /// The settings and search windows use the desktop's title bar instead of
     /// drawing their own [default: false].
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -327,6 +332,7 @@ impl Default for Config {
             player: None,
             rank_opened: None,
             remember_searches: None,
+            theme: None,
             system_title_bar: None,
             system_colors: None,
             update_reminders: None,
@@ -499,6 +505,10 @@ impl Config {
             Some(on) => doc["remember_searches"] = toml_edit::value(on),
             None => drop(doc.remove("remember_searches")),
         }
+        match self.theme.as_deref().map(str::trim) {
+            Some(t) if !t.is_empty() => doc["theme"] = toml_edit::value(t),
+            _ => drop(doc.remove("theme")),
+        }
         match self.system_title_bar {
             Some(on) => doc["system_title_bar"] = toml_edit::value(on),
             None => drop(doc.remove("system_title_bar")),
@@ -645,6 +655,10 @@ impl Config {
 
     pub fn remember_searches(&self) -> bool {
         self.remember_searches.unwrap_or(true)
+    }
+
+    pub fn theme(&self) -> &str {
+        self.theme.as_deref().unwrap_or("system")
     }
 
     pub fn system_title_bar(&self) -> bool {
@@ -846,6 +860,9 @@ mod tests {
         assert!(c.remember_searches());
         let c: Config = toml::from_str("remember_searches = false\n").unwrap();
         assert!(!c.remember_searches());
+        assert_eq!(c.theme(), "system");
+        let c: Config = toml::from_str("theme = \"dark\"\n").unwrap();
+        assert_eq!(c.theme(), "dark");
         assert!(!c.system_title_bar());
         let c: Config = toml::from_str("system_title_bar = true\n").unwrap();
         assert!(c.system_title_bar());

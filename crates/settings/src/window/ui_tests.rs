@@ -188,8 +188,11 @@ fn the_pages_are_tabs_and_clicking_one_shows_it() {
         assert!(h.state().page == page, "{} didn't open", page.title());
         let tab = h.get_by_role_and_label(Role::Tab, page.title());
         assert_eq!(tab.accesskit_node().is_selected(), Some(true));
-        let title = h.get_by_role_and_label(Role::Heading, page.title());
-        assert_eq!(title.accesskit_node().data().level(), Some(1));
+        let titles = h
+            .query_all_by_role_and_label(Role::Heading, page.title())
+            .filter(|n| n.accesskit_node().data().level() == Some(1))
+            .count();
+        assert_eq!(titles, 1, "{} has one level-1 heading", page.title());
     }
     let others = h
         .query_all_by_role(Role::Tab)
@@ -1212,7 +1215,7 @@ fn custom_image_types_offer_a_default_reset_button() {
 
 #[test]
 fn the_system_title_bar_is_off_until_switched_on_and_saved() {
-    let (mut w, _requests) = window(Page::Integration, "title-bar");
+    let (mut w, _requests) = window(Page::Appearance, "title-bar");
     w.app_title_bar = true;
     let config = w.config_path.clone();
     let mut h = harness(w, TALL, Theme::Light);
@@ -1226,4 +1229,34 @@ fn the_system_title_bar_is_off_until_switched_on_and_saved() {
     settle(&mut h);
     assert!(h.state().app_title_bar);
     assert_eq!(Config::load(&config).unwrap().system_title_bar, None);
+}
+
+#[test]
+fn theme_mode_switches_and_saves_on_appearance_page() {
+    let (w, _requests) = window(Page::Appearance, "theme-mode");
+    let config = w.config_path.clone();
+    let mut h = harness(w, WIDE, Theme::Light);
+    h.get_by_role_and_label(Role::RadioGroup, "Theme");
+    h.get_by_role_and_label(Role::RadioButton, "Dark").click();
+    settle(&mut h);
+    assert_eq!(h.state().config.theme(), "dark");
+    assert_eq!(
+        Config::load(&config).unwrap().theme.as_deref(),
+        Some("dark")
+    );
+    assert_eq!(h.ctx.theme(), Theme::Dark);
+
+    h.get_by_role_and_label(Role::RadioButton, "Light").click();
+    settle(&mut h);
+    assert_eq!(h.state().config.theme(), "light");
+    assert_eq!(
+        Config::load(&config).unwrap().theme.as_deref(),
+        Some("light")
+    );
+    assert_eq!(h.ctx.theme(), Theme::Light);
+
+    h.get_by_role_and_label(Role::RadioButton, "System").click();
+    settle(&mut h);
+    assert_eq!(h.state().config.theme(), "system");
+    assert_eq!(Config::load(&config).unwrap().theme, None);
 }

@@ -431,6 +431,7 @@ impl SearchWindow {
         self.formats = super::saved_formats();
         self.link.send(Ask::Past);
         let look = super::saved_look();
+        theme::use_mode(ctx, look.theme);
         theme::use_system_colours(ctx, look.system_colors);
         theme::follow_desktop(ctx);
         self.kde_header = theme::kde_header();
@@ -1474,6 +1475,7 @@ pub fn run(app_id: &str, query: &str) -> ExitCode {
         options,
         Box::new(move |cc| {
             theme::install(&cc.egui_ctx);
+            theme::use_mode(&cc.egui_ctx, look.theme);
             theme::use_system_colours(&cc.egui_ctx, look.system_colors);
             let mut window = SearchWindow::with(&query, source::Runner::default());
             window.app_title_bar = app_title_bar;
