@@ -132,6 +132,7 @@ vinosearch search "code: retry in python"            # and only Python
 vinosearch search "pdfs from last week over 5 mb"    # filter by type, date and size
 vinosearch search --json "boat insurance"            # as JSON, for scripts
 vinosearch similar ~/Pictures/IMG_2041.jpg           # find visually similar indexed photos
+vinosearch similar ~/Documents/lease.pdf             # find indexed text and documents like this one
 vinosearch read-text screenshot.png                  # print extracted OCR text
 vinosearch estimate ~/Development                    # estimate indexing duration and size
 vinosearch doctor                                    # verify NPU, driver, and runtime
