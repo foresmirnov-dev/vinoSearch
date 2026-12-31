@@ -4,11 +4,12 @@ use crate::index::seal::Sealer;
 use crate::index::{self, encryption, estimate};
 use crate::ml::embed::Embedder;
 use crate::service::worker;
-use crate::{Settings, config, embedder};
+use crate::{Settings, embedder};
 use anyhow::{Result, bail};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+use vinosearch_shared::programs;
 
 /// Subfolders `estimate` names as taking longest.
 const BIGGEST_FOLDERS: usize = 5;
@@ -92,11 +93,11 @@ fn index_root(conn: &mut Connection, emb: &mut Embedder, root: &Path, s: &Settin
         st.removed
     );
     if st.no_decoder > 0 {
+        let missing = index::Unread::of(conn)?.missing(false, index::is_installed);
         eprintln!(
-            "{} images skipped: HEIC and AVIF need heif-convert ({}), SVG needs rsvg-convert ({})",
+            "{} images skipped. {}",
             st.no_decoder,
-            config::HEIF_CONVERT_PACKAGES,
-            config::RSVG_CONVERT_PACKAGES
+            programs::advice_with_command(&missing)
         );
     }
     Ok(())

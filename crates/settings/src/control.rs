@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use vino_ui::eframe::egui;
 use vinosearch_shared::dbus::{self, status};
+use vinosearch_shared::programs::{self, Program};
 use zbus::{OwnedVariant, Variant};
 
 const POLL: Duration = Duration::from_secs(1);
@@ -64,6 +65,7 @@ pub struct Status {
     pub model_changed: String,
     /// Images skipped because heif-convert or rsvg-convert is not installed.
     pub no_decoder: i64,
+    pub missing_programs: Vec<&'static Program>,
     /// The indexing job is the rest of a long document.
     pub indexing_rest: bool,
     /// Documents indexed in part so far, the next in line first.
@@ -132,15 +134,17 @@ impl Status {
             Some(Variant::Str(s)) => s.to_string(),
             _ => String::new(),
         };
-        let roots = match get(status::ROOTS) {
-            Some(Variant::Array(a)) => a
-                .iter()
-                .filter_map(|v| match v {
-                    Variant::Str(s) => Some(s.to_string()),
-                    _ => None,
-                })
-                .collect(),
-            _ => Vec::new(),
+        let texts = |key| -> Vec<String> {
+            match get(key) {
+                Some(Variant::Array(a)) => a
+                    .iter()
+                    .filter_map(|v| match v {
+                        Variant::Str(s) => Some(s.to_string()),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            }
         };
         let partial = match get(status::PARTIAL) {
             Some(Variant::Array(a)) => a
@@ -211,7 +215,7 @@ impl Status {
             media_files: signed(status::MEDIA_FILES),
             media_chunks: signed(status::MEDIA_CHUNKS),
             ffmpeg: !matches!(get(status::FFMPEG), Some(Variant::Bool(false))),
-            roots,
+            roots: texts(status::ROOTS),
             model_present: flag(status::MODEL_PRESENT),
             images_model_present: match get(status::IMAGES_MODEL_PRESENT) {
                 Some(Variant::Bool(b)) => *b,
@@ -229,6 +233,10 @@ impl Status {
             last_indexed: unsigned(status::LAST_INDEXED),
             model_changed: text(status::MODEL_CHANGED),
             no_decoder: signed(status::NO_DECODER),
+            missing_programs: texts(status::MISSING_PROGRAMS)
+                .iter()
+                .filter_map(|name| programs::named(name))
+                .collect(),
             indexing_rest: flag(status::INDEXING_REST),
             partial,
             media_waiting_for_ac: unsigned(status::MEDIA_WAITING_FOR_AC),
@@ -452,6 +460,19 @@ mod tests {
         );
         assert_eq!(s.walk("/srv/gone").unwrap().error, "no such folder");
         assert!(s.walk("/srv/photos").is_none());
+    }
+
+    #[test]
+    fn missing_programs_are_read_and_unknown_ones_left_out() {
+        let mut map = HashMap::new();
+        map.insert(
+            status::MISSING_PROGRAMS.to_owned(),
+            OwnedVariant::try_from(Variant::from(vec!["rsvg-convert", "from-the-future"])).unwrap(),
+        );
+        assert_eq!(
+            Status::parse(&map).missing_programs,
+            [&programs::RSVG_CONVERT]
+        );
     }
 
     #[test]

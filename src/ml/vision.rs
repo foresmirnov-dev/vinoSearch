@@ -12,7 +12,6 @@ use image::{DynamicImage, ImageDecoder, ImageReader, RgbImage, imageops::FilterT
 use std::io::{Cursor, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::time::Duration;
 
 /// Soft tokens per image. 140 retrieves within 1.8 recall@1 of the
@@ -24,6 +23,7 @@ const POOL: usize = 3;
 pub const PATCHES: usize = SOFT_TOKENS * POOL * POOL;
 pub const PATCH_DIM: usize = PATCH * PATCH * 3;
 use vinosearch_shared::limits::MAX_DECODED_BYTES;
+use vinosearch_shared::programs;
 
 pub struct Pixels {
     /// `[PATCHES, PATCH_DIM]`: each patch's rows, then columns, then RGB, in
@@ -75,12 +75,11 @@ pub enum NoDecoder {
 
 impl std::fmt::Display for NoDecoder {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        use vinosearch_shared::config::{HEIF_CONVERT_PACKAGES, RSVG_CONVERT_PACKAGES};
-        let (tool, packages) = match self {
-            NoDecoder::Heif => ("heif-convert", HEIF_CONVERT_PACKAGES),
-            NoDecoder::Svg => ("rsvg-convert", RSVG_CONVERT_PACKAGES),
+        let program = match self {
+            NoDecoder::Heif => &programs::HEIF_CONVERT,
+            NoDecoder::Svg => &programs::RSVG_CONVERT,
         };
-        write!(f, "needs {tool} installed ({packages})")
+        f.write_str(&programs::advice_with_command(&[program]))
     }
 }
 
@@ -105,12 +104,10 @@ pub fn is_heif(bytes: &[u8]) -> bool {
         )
 }
 
-/// heif-convert, if on PATH; looked up once.
+/// heif-convert, if on PATH.
 pub fn heif_convert() -> Option<&'static Path> {
-    static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
-    FOUND
-        .get_or_init(|| crate::proc::on_path("heif-convert"))
-        .as_deref()
+    static FOUND: crate::proc::Lookup = crate::proc::Lookup::new();
+    FOUND.get(|| programs::on_path("heif-convert"))
 }
 
 /// Where HEIF files are converted: $XDG_RUNTIME_DIR (memory, this user's

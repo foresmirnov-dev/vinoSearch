@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use vino_ui::eframe::egui;
 use vinosearch_shared::dbus::{self, results, status};
+use vinosearch_shared::programs;
 use zbus::{OwnedVariant, Variant};
 
 use super::Filters;
@@ -475,7 +476,7 @@ impl Source for Runner {
             .status()
             .map_err(|e| match e.kind() {
                 std::io::ErrorKind::NotFound => {
-                    "Copying files requires wl-copy (from the wl-clipboard package).".to_owned()
+                    programs::advice_with_command(&[&programs::WL_COPY])
                 }
                 _ => format!("wl-copy: {e}"),
             })?;

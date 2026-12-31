@@ -2,7 +2,8 @@ use vino_ui::eframe::egui;
 
 use crate::window::{
     Button, ChipKind, Column, DEFAULT_IMAGE_EXTENSIONS, DEFAULT_MEDIA_MAX_MINUTES, Icon, Request,
-    Row, SettingsWindow, Status, Tone, a11y, count, fetch_progress, icons, theme, widgets,
+    Row, SettingsWindow, Status, Tone, a11y, copy_install_command, count, fetch_progress, icons,
+    programs, theme, widgets,
 };
 
 impl SettingsWindow {
@@ -243,9 +244,9 @@ impl SettingsWindow {
                 && !s.ffmpeg
             {
                 Row::new("Unavailable")
-                    .help("Requires ffmpeg (not installed).")
+                    .help(&programs::advice(&[&programs::FFMPEG]))
                     .tone(Tone::Error)
-                    .show(ui, |_, _| {});
+                    .show(ui, |ui, _| copy_install_command(ui, &[&programs::FFMPEG]));
             } else if media
                 && let Some(s) = s
                 && !s.media_model_present

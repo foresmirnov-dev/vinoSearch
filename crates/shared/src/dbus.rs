@@ -144,6 +144,8 @@ pub mod status {
     pub const MODEL_CHANGED: &str = "model_changed";
     /// Images (HEIC, AVIF, SVG) skipped because heif-convert or rsvg-convert is not installed.
     pub const NO_DECODER: &str = "no_decoder";
+    /// Programs (`programs::Program::name`) missing for something that is turned on or was skipped.
+    pub const MISSING_PROGRAMS: &str = "missing_programs";
     /// The index on disk is encrypted.
     pub const ENCRYPTED: &str = "encrypted";
     /// What its key is sealed with, a `seal` value; empty while not encrypted.

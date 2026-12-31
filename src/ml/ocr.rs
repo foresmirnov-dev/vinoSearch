@@ -381,12 +381,13 @@ const POPPLER_ADDRESS_SPACE: u64 = 1 << 30;
 const POPPLER_CPU_SECONDS: u64 = 30;
 pub const SCAN_WALL: std::time::Duration = std::time::Duration::from_secs(300);
 
-/// Poppler's pdfinfo and pdftoppm, if both are on PATH. Looked up once.
+/// Poppler's pdfinfo and pdftoppm, if both are on PATH.
 pub fn poppler() -> bool {
-    static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *FOUND.get_or_init(|| {
-        crate::search::menu::on_path("pdfinfo") && crate::search::menu::on_path("pdftoppm")
-    })
+    use vinosearch_shared::programs::on_path;
+    static FOUND: crate::proc::Lookup = crate::proc::Lookup::new();
+    FOUND
+        .get(|| on_path("pdfinfo").and_then(|_| on_path("pdftoppm")))
+        .is_some()
 }
 
 fn poppler_command(tool: &str) -> std::process::Command {

@@ -6,8 +6,8 @@ use image::{ImageFormat, Rgb, RgbImage, RgbaImage};
 use quick_xml::events::{BytesStart, Event};
 use std::path::Path;
 use std::process::Command;
-use std::sync::OnceLock;
 use std::time::Duration;
+use vinosearch_shared::programs::on_path;
 
 /// No longer than this on either side is an icon: icon sets hold thousands,
 /// and nobody searches for one.
@@ -24,12 +24,10 @@ const WHITE: f64 = 0.9;
 const LIGHT_PAGE: u8 = 255;
 const DARK_PAGE: u8 = 32;
 
-/// rsvg-convert, if on PATH; looked up once.
+/// rsvg-convert, if on PATH.
 pub fn rsvg_convert() -> Option<&'static Path> {
-    static FOUND: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
-    FOUND
-        .get_or_init(|| crate::proc::on_path("rsvg-convert"))
-        .as_deref()
+    static FOUND: crate::proc::Lookup = crate::proc::Lookup::new();
+    FOUND.get(|| on_path("rsvg-convert"))
 }
 
 pub fn is_svg(bytes: &[u8]) -> bool {

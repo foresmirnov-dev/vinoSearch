@@ -6,8 +6,10 @@
 use anyhow::{Result, bail};
 use std::io::{Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Maximum stderr retained from a child process (64 KiB); any excess is drained
@@ -16,11 +18,39 @@ const MAX_STDERR_BYTES: u64 = 64 * 1024;
 /// Default maximum stdout buffered from a child process (64 MiB).
 const MAX_STDOUT_BYTES: u64 = 64 * 1024 * 1024;
 
-/// The program `name` in a folder of PATH.
-pub fn on_path(name: &str) -> Option<std::path::PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|d| d.join(name))
-        .find(|p| p.is_file())
+/// How often a missing program is looked for again, so polled status doesn't walk PATH each time.
+const LOOK_AGAIN: Duration = Duration::from_secs(30);
+
+/// A program's path. Found, kept; missing, looked for again every LOOK_AGAIN so installing it
+/// needs no restart.
+pub struct Lookup {
+    found: OnceLock<PathBuf>,
+    looked: Mutex<Option<Instant>>,
+}
+
+impl Lookup {
+    pub const fn new() -> Self {
+        Self {
+            found: OnceLock::new(),
+            looked: Mutex::new(None),
+        }
+    }
+
+    pub fn get(&self, look: impl FnOnce() -> Option<PathBuf>) -> Option<&Path> {
+        self.get_at(Instant::now(), look)
+    }
+
+    fn get_at(&self, now: Instant, look: impl FnOnce() -> Option<PathBuf>) -> Option<&Path> {
+        if let Some(found) = self.found.get() {
+            return Some(found);
+        }
+        let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
+        if looked.is_some_and(|at| now.saturating_duration_since(at) < LOOK_AGAIN) {
+            return None;
+        }
+        *looked = Some(now);
+        look().map(|path| self.found.get_or_init(|| path).as_path())
+    }
 }
 
 /// Hold `cmd` to this much memory and processor time.
@@ -206,5 +236,30 @@ mod tests {
         let yes = Command::new("yes");
         let e = run_with_max_stdout(yes, b"", Duration::from_secs(10), 4096).unwrap_err();
         assert!(e.to_string().contains("exceeded 4096 bytes"), "{e}");
+    }
+
+    #[test]
+    fn a_program_is_looked_for_again_only_while_missing_and_not_too_often() {
+        let found = Lookup::new();
+        let t0 = Instant::now();
+        let mut looks = 0;
+        let mut get = |after: u64, there: bool| {
+            let look = || {
+                looks += 1;
+                there.then(|| PathBuf::from("/usr/bin/ffmpeg"))
+            };
+            found
+                .get_at(t0 + Duration::from_secs(after), look)
+                .is_some()
+        };
+        assert!(!get(0, false));
+        assert!(
+            !get(10, true),
+            "installed: not seen until LOOK_AGAIN has passed"
+        );
+        assert!(get(31, true));
+        assert!(get(32, false), "found: never looked for again");
+        assert!(get(3600, false));
+        assert_eq!(looks, 2);
     }
 }
