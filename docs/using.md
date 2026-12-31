@@ -77,6 +77,14 @@ Select **Show all results** on a KRunner match, or click the vinoSearch icon nex
 
 Press `Enter` or double-click a result to open it. Action buttons at the bottom provide **Open folder**, **Copy file** (requires `wl-copy`) and **Find similar**.
 
+To open or copy several results at once, select them as in a file manager:
+
+- `Ctrl`+click adds a result or takes it out, and `Shift`+click selects everything up to it.
+- `Shift` with the arrow keys selects from the current result.
+- `Ctrl+A` selects every result shown, once you are in the results and not the search box.
+
+`Enter` opens them all, asking first for more than ten, and `Ctrl+C` copies them.
+
 **Find similar**, also an action on KRunner matches, lists the 30 indexed files most like the selected one. Text, documents and sessions are compared with each other, code with code and images with images. It isn't available for audio and video. To go back to your search, click the file's name above the results.
 
 [Filters](#filters) typed in the query show above the results. Click one to take it out of the search box and search again.
