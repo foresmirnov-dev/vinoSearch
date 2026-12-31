@@ -178,7 +178,8 @@ fn wording_that_names_no_single_word_excludes_nothing() {
 }
 
 fn holds(condition: &Condition, path: &str) -> bool {
-    condition.on_path(Path::new(path)).unwrap()
+    let path = Path::new(path);
+    condition.on_path(path, Some(listed_kind(path))).unwrap()
 }
 
 #[test]
@@ -910,7 +911,7 @@ fn every_condition_is_decided_once() {
         Condition::In(vec!["/h".into()]),
     ];
     for c in all.into_iter().flat_map(|c| [c.clone(), c.not()]) {
-        let by_path = c.on_path(Path::new("/a.pdf")).is_some();
+        let by_path = c.on_path(Path::new("/a.pdf"), None).is_some();
         assert_ne!(c.sql().is_some(), by_path, "{c:?}");
     }
 }

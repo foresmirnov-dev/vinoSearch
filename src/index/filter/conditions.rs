@@ -1,6 +1,6 @@
 //! What a filter can ask of a file, and how each is decided.
 
-use crate::config::VIDEO_EXTENSIONS;
+use crate::config::{DEFAULT_IMAGE_EXTENSIONS, VIDEO_EXTENSIONS};
 use crate::extract;
 use crate::index::{Kind, openable_kind};
 use rusqlite::types::Value;
@@ -137,9 +137,10 @@ impl Condition {
         Some(Sql { clause, value })
     }
 
-    pub fn on_path(&self, path: &Path) -> Option<bool> {
+    /// `kind` is what `path` is listed as; None for a type never indexed.
+    pub fn on_path(&self, path: &Path, kind: Option<Kind>) -> Option<bool> {
         match self {
-            Self::Type(t) => Some(t.holds(path)),
+            Self::Type(t) => Some(t.holds(path, kind)),
             Self::Screenshot => Some(is_screenshot(path)),
             Self::Named(word) => {
                 let name = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -147,7 +148,7 @@ impl Condition {
             }
             Self::Language(extensions) => Some(extensions.contains(&extension(path).as_str())),
             Self::In(folders) => Some(folders.iter().any(|f| path.starts_with(f))),
-            Self::Not(inner) => inner.on_path(path).map(|holds| !holds),
+            Self::Not(inner) => inner.on_path(path, kind).map(|holds| !holds),
             Self::Size(..)
             | Self::Length(..)
             | Self::Since(_)
@@ -198,17 +199,16 @@ impl FileType {
         }
     }
 
-    fn holds(self, path: &Path) -> bool {
-        let kind = listed_kind(path);
+    fn holds(self, path: &Path, kind: Option<Kind>) -> bool {
         match self {
             Self::Pdf => extension(path) == "pdf",
-            Self::Image => kind == Kind::Image,
+            Self::Image => kind == Some(Kind::Image),
             Self::Video => is_video(path),
-            Self::Audio => kind == Kind::Media && !is_video(path),
+            Self::Audio => kind == Some(Kind::Media) && !is_video(path),
             Self::Spreadsheet => extract::unit(path) == "row",
             Self::Presentation => extract::unit(path) == "slide",
-            Self::Document => matches!(kind, Kind::Text | Kind::Document),
-            Self::Code => kind == Kind::Code,
+            Self::Document => matches!(kind, Some(Kind::Text | Kind::Document)),
+            Self::Code => kind == Some(Kind::Code),
         }
     }
 }
@@ -226,6 +226,13 @@ fn is_video(path: &Path) -> bool {
 /// setting, so an image is whatever is no other kind.
 pub fn listed_kind(path: &Path) -> Kind {
     openable_kind(path).unwrap_or(Kind::Image)
+}
+
+/// The kind of a file found by its name: None for one of no type indexed, as
+/// `scene.blend`.
+pub fn kind_by_name(path: &Path) -> Option<Kind> {
+    let image = DEFAULT_IMAGE_EXTENSIONS.contains(&extension(path).as_str());
+    openable_kind(path).or(image.then_some(Kind::Image))
 }
 
 /// Going by its name or a folder's, as screenshot tools write them:
