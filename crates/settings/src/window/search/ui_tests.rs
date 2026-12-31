@@ -36,6 +36,19 @@ impl Source for Fake {
         Ok(self.results.clone())
     }
 
+    /// Everything but the file itself; "budget.pdf" can't be compared.
+    fn similar(&mut self, path: &str) -> Result<Vec<Found>, String> {
+        self.asked
+            .lock()
+            .unwrap()
+            .push(Ask::Similar(0, path.to_owned()));
+        if path.ends_with("budget.pdf") {
+            return Err("nothing in the index to compare".into());
+        }
+        let others = self.results.iter().filter(|f| f.path != path);
+        Ok(others.cloned().collect())
+    }
+
     /// Reads "pdfs" and "over 5 mb" as the runner does.
     fn filters(&mut self, query: &str) -> Vec<TypedFilter> {
         let filter = |words: &str, without: &str| TypedFilter {
@@ -775,6 +788,126 @@ fn a_chip_is_off_while_something_else_is_typed() {
     h.state_mut().query = "tents over 5 mb and poles".to_owned();
     settle(&mut h);
     assert!(disabled(&h));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+const LIKE_TRIP: &str = "Remove filter: similar to trip.md";
+
+#[test]
+fn finding_similar_files_replaces_the_search_and_its_chip_goes_back() {
+    let (w, asked_, dir) = window("camping", "similar");
+    let mut h = harness(w, WIDE);
+    answered(&mut h);
+    show_the_action_bar(&mut h);
+    press(&mut h, "Find similar trip.md");
+    asked(
+        &asked_,
+        &mut h,
+        &Ask::Similar(0, "/srv/notes/trip.md".into()),
+    );
+    answered(&mut h);
+    assert_eq!(h.state().query, "");
+    assert_eq!(options(&h, "Text and documents").len(), 1);
+    assert!(!has_button(&h, "Save search"), "there is no query to save");
+
+    press(&mut h, LIKE_TRIP);
+    answered(&mut h);
+    assert_eq!(h.state().query, "camping");
+    assert_eq!(options(&h, "Text and documents").len(), 2);
+    assert!(!has_button(&h, LIKE_TRIP));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn typing_a_search_leaves_the_similar_files() {
+    let (mut w, asked_, dir) = window("", "similar-typed");
+    w.find_similar("/srv/notes/trip.md".into());
+    let mut h = harness(w, NARROW);
+    answered(&mut h);
+    assert!(has_button(&h, LIKE_TRIP));
+    h.get_by_role_and_label(Role::TextInput, "Search")
+        .type_text("tent");
+    asked(&asked_, &mut h, &Ask::Search(0, "tent".into()));
+    answered(&mut h);
+    assert!(!has_button(&h, LIKE_TRIP));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn similar_files_are_not_remembered_as_a_search() {
+    let (mut w, asked_, dir) = window("", "similar-remembered");
+    w.find_similar("/srv/notes/trip.md".into());
+    let mut h = harness(w, WIDE);
+    answered(&mut h);
+    show_the_action_bar(&mut h);
+    press(&mut h, "Open folder budget.pdf");
+    for _ in 0..100 {
+        settle(&mut h);
+    }
+    assert!(remembered(&asked_).is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_file_that_cannot_be_compared_says_why_and_retry_asks_again() {
+    let (mut w, asked_, dir) = window("", "similar-fails");
+    w.find_similar("/srv/notes/budget.pdf".into());
+    let mut h = harness(w, WIDE);
+    answered(&mut h);
+    h.get_by_label("Search failed: nothing in the index to compare");
+    assert!(
+        has_button(&h, "Remove filter: similar to budget.pdf"),
+        "the way back is still there"
+    );
+    asked_.lock().unwrap().clear();
+    press(&mut h, "Retry");
+    asked(
+        &asked_,
+        &mut h,
+        &Ask::Similar(0, "/srv/notes/budget.pdf".into()),
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn every_action_fits_whatever_the_width() {
+    for width in [380.0, 560.0, 620.0, 700.0, 780.0, 960.0] {
+        let (w, _asked, dir) = window("camping", "actions-fit");
+        let mut h = harness(w, [width, 720.0]);
+        answered(&mut h);
+        let call = found("/t/call.vwsession", Kind::Session, "", "second", 3700, 1);
+        h.state_mut().selected = Some(call.path.clone());
+        h.state_mut().results.push(call);
+        settle(&mut h);
+        for name in [
+            "Play at 1:01:40",
+            "Open transcript",
+            "Open folder",
+            "Copy file",
+            "Find similar",
+        ] {
+            let name = format!("{name} call.vwsession");
+            let at = h.get_by_role_and_label(Role::Button, &name).rect();
+            assert!(
+                at.left() >= 0.0 && at.right() <= width,
+                "{name} at {width}: {at:?}"
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn audio_and_video_have_no_similar_files_to_find() {
+    let (w, _asked, dir) = window("camping", "similar-media");
+    let mut h = harness(w, WIDE);
+    answered(&mut h);
+    let clip = found("/srv/clip.mp4", Kind::Media, "", "second", 5, 1);
+    h.state_mut().selected = Some(clip.path.clone());
+    h.state_mut().results.push(clip);
+    settle(&mut h);
+    assert!(has_button(&h, "Copy file clip.mp4"));
+    assert!(!has_button(&h, "Find similar clip.mp4"));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

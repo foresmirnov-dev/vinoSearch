@@ -32,7 +32,7 @@ mod source;
 mod thumbs;
 
 use past::Past;
-use source::{Ask, Found, Kind, Link, Source, TypedFilter};
+use source::{Ask, Found, Kind, Link, Source, TypedFilter, file_name};
 use thumbs::{Thumb, Thumbs};
 
 const TITLE: &str = "vinoSearch";
@@ -48,6 +48,9 @@ const TILE_LABEL: f32 = 24.0;
 const TILE_RADIUS: f32 = theme::shape::MEDIUM;
 const GRID_TILE: f32 = 60.0;
 const DAY: i64 = 86_400;
+/// Room for a recorded session's five actions and some of its path on one line
+/// (pinned by `window::search::ui_tests::every_action_fits_whatever_the_width`).
+const ACTIONS_BESIDE_PATH: f32 = 720.0;
 const MENU_WIDTH: f32 = 180.0;
 const MENU_MIN: f32 = 140.0;
 const MENU_ICON: f32 = 16.0 + 6.0;
@@ -148,6 +151,26 @@ enum Act {
     OpenTranscript,
     OpenFolder,
     Copy,
+    FindSimilar,
+}
+
+/// The file the results are like, in place of a query.
+struct Like {
+    path: String,
+    /// The search it was found by, to go back to; empty for none.
+    back: String,
+}
+
+impl Like {
+    fn name(&self) -> &str {
+        file_name(&self.path)
+    }
+}
+
+/// What the window opens with.
+pub enum Start<'a> {
+    Query(&'a str),
+    Similar(&'a str),
 }
 
 /// A query and the filters it was made with.
@@ -156,6 +179,7 @@ type Made = (String, Filters);
 pub struct SearchWindow {
     query: String,
     searched: String,
+    like: Option<Like>,
     typed_at: Option<f64>,
     /// Numbers each search, so an answer to an older one is dropped.
     asked: u64,
@@ -197,6 +221,7 @@ impl SearchWindow {
         let mut window = SearchWindow {
             query: query.trim().to_owned(),
             searched: String::new(),
+            like: None,
             typed_at: None,
             asked: 0,
             searching: false,
@@ -236,14 +261,51 @@ impl SearchWindow {
         }
         self.asked += 1;
         self.searched = query.clone();
+        self.like = None;
         self.searching = true;
         self.link.send(Ask::Search(self.asked, query));
+    }
+
+    /// Shows the files like the one at `path` in place of the search on screen.
+    fn find_similar(&mut self, path: String) {
+        let searched = std::mem::take(&mut self.searched);
+        let back = self.like.take().map_or(searched, |like| like.back);
+        self.fill(String::new());
+        self.typed_at = None;
+        self.typed_filters.clear();
+        self.selected = None;
+        self.asked += 1;
+        self.searching = true;
+        self.link.send(Ask::Similar(self.asked, path.clone()));
+        self.like = Some(Like { path, back });
+    }
+
+    fn retry(&mut self) {
+        match &self.like {
+            Some(like) => self.find_similar(like.path.clone()),
+            None => self.search(),
+        }
+    }
+
+    fn nothing_asked(&self) -> bool {
+        self.searched.is_empty() && self.like.is_none()
+    }
+
+    /// Runs `query` as if it had been typed, or empties the window for none.
+    fn search_for(&mut self, query: String) {
+        self.fill(query);
+        if self.query.is_empty() {
+            self.forget_the_search();
+        } else {
+            self.search();
+        }
     }
 
     /// Back to an empty window. An answer still on its way is dropped.
     fn forget_the_search(&mut self) {
         self.asked += 1;
         self.searched.clear();
+        self.like = None;
         self.typed_at = None;
         self.searching = false;
         self.results.clear();
@@ -264,6 +326,9 @@ impl SearchWindow {
     }
 
     fn remember(&mut self) {
+        if self.searched.is_empty() {
+            return;
+        }
         let made = self.made();
         if self.remembered.as_ref() != Some(&made) {
             self.link
@@ -277,6 +342,7 @@ impl SearchWindow {
     /// `window::search::ui_tests::a_search_is_remembered_once_it_stands_or_is_used`).
     fn remember_once_it_stands(&mut self, ctx: &egui::Context) {
         let settled = !self.searching
+            && !self.searched.is_empty()
             && !self.results.is_empty()
             && self.query.trim() == self.searched
             && self.remembered.as_ref() != Some(&self.made());
@@ -324,6 +390,7 @@ impl SearchWindow {
             Act::OpenTranscript => Ask::Open(f.path.clone(), 0),
             Act::OpenFolder => Ask::OpenFolder(f.path.clone()),
             Act::Copy => Ask::Copy(f.path.clone()),
+            Act::FindSimilar => return self.find_similar(f.path.clone()),
         });
     }
 
@@ -594,7 +661,7 @@ impl SearchWindow {
                     format!("Open at {}", f.place())
                 };
                 let has_transcript = f.timed() && format_of(&f.path).is_none();
-                let wide = ui.available_width() >= widgets::COMPACT_MAX;
+                let wide = ui.available_width() >= ACTIONS_BESIDE_PATH;
                 let draw_path = |ui: &mut egui::Ui| {
                     ui.add(
                         egui::Label::new(
@@ -633,6 +700,12 @@ impl SearchWindow {
                         *chosen = Some(Act::Copy);
                     }
                 };
+                let draw_similar = |ui: &mut egui::Ui, chosen: &mut Option<Act>| {
+                    if has_similar(f) && named(ui.add(Button::secondary("Find similar"))).clicked()
+                    {
+                        *chosen = Some(Act::FindSimilar);
+                    }
+                };
                 if wide {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 12.0;
@@ -642,6 +715,7 @@ impl SearchWindow {
                             draw_transcript(ui, &mut chosen);
                             draw_folder(ui, &mut chosen);
                             draw_copy(ui, &mut chosen);
+                            draw_similar(ui, &mut chosen);
                             ui.with_layout(Layout::left_to_right(Align::Center), draw_path);
                         });
                     });
@@ -656,6 +730,7 @@ impl SearchWindow {
                         draw_transcript(ui, &mut chosen);
                         draw_folder(ui, &mut chosen);
                         draw_copy(ui, &mut chosen);
+                        draw_similar(ui, &mut chosen);
                     });
                 }
             });
@@ -766,6 +841,7 @@ impl SearchWindow {
     fn results(&mut self, ui: &mut egui::Ui, shown: &[Found]) {
         let p = theme::palette(ui.ctx());
         ui.add_space(8.0);
+        self.like_chip(ui);
         if let Some(e) = self.error.clone() {
             let label = ui.add(
                 egui::Label::new(RichText::new(format!("Search failed: {e}")).color(p.error))
@@ -777,14 +853,14 @@ impl SearchWindow {
                 .add(Button::secondary("Retry").icon(Icon::Refresh).small())
                 .clicked()
             {
-                self.search();
+                self.retry();
             }
             return;
         }
         self.typed_filter_chips(ui);
         let status = if self.searching && self.results.is_empty() {
             Some(RichText::new("Searching…").color(p.muted))
-        } else if self.searched.is_empty() {
+        } else if self.nothing_asked() {
             let hint = if self.query.trim().is_empty() {
                 "Describe a topic, snippet, or photo to search your files."
             } else {
@@ -792,7 +868,11 @@ impl SearchWindow {
             };
             Some(RichText::new(hint).color(p.muted))
         } else if self.results.is_empty() {
-            Some(RichText::new(format!("No results found for “{}”.", self.searched)).color(p.muted))
+            let none = match &self.like {
+                Some(like) => format!("No files similar to “{}” found.", like.name()),
+                None => format!("No results found for “{}”.", self.searched),
+            };
+            Some(RichText::new(none).color(p.muted))
         } else if shown.is_empty() {
             Some(RichText::new("No results match the filters.").color(p.muted))
         } else {
@@ -801,7 +881,7 @@ impl SearchWindow {
         if let Some(status) = status {
             let label = ui.add(egui::Label::new(status).wrap());
             a11y::live(&label);
-            if self.searched.is_empty() && self.query.trim().is_empty() {
+            if self.nothing_asked() && self.query.trim().is_empty() {
                 self.past_searches(ui);
                 self.examples(ui);
             }
@@ -864,12 +944,38 @@ impl SearchWindow {
         });
         ui.add_space(8.0);
         if let Some(query) = chosen {
-            self.fill(query);
-            if self.query.is_empty() {
-                self.forget_the_search();
-            } else {
-                self.search();
-            }
+            self.search_for(query);
+        }
+    }
+
+    /// The file the results are like, a button that goes back to the search it
+    /// was found by.
+    fn like_chip(&mut self, ui: &mut egui::Ui) {
+        let Some(like) = &self.like else {
+            return;
+        };
+        let p = theme::palette(ui.ctx());
+        let hint = if like.back.is_empty() {
+            "Clear".to_owned()
+        } else {
+            format!("Back to “{}”", like.back)
+        };
+        let back = ui
+            .horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                ui.label(RichText::new("Similar to").size(12.5).color(p.muted));
+                let chip = ui
+                    .add(Button::tonal(like.name()).icon(Icon::Close).small())
+                    .on_hover_text(hint);
+                ui.ctx().accesskit_node_builder(chip.id, |node| {
+                    node.set_label(format!("Remove filter: similar to {}", like.name()));
+                });
+                chip.clicked().then(|| like.back.clone())
+            })
+            .inner;
+        ui.add_space(8.0);
+        if let Some(query) = back {
+            self.search_for(query);
         }
     }
 
@@ -1220,7 +1326,11 @@ impl SearchWindow {
                 ("Open", Icon::File, Act::Open),
                 ("Open folder", Icon::Folder, Act::OpenFolder),
                 ("Copy file", Icon::Copy, Act::Copy),
+                ("Find similar", Icon::Search, Act::FindSimilar),
             ] {
+                if act == Act::FindSimilar && !has_similar(f) {
+                    continue;
+                }
                 if ui.add(MenuItem::new(text).icon(icon)).clicked() {
                     self.act(act, f);
                 }
@@ -1274,6 +1384,11 @@ fn hover_preview(response: &egui::Response, f: &Found, now: i64) {
             ui.add(egui::Label::new(RichText::new(&snippet).size(12.5).color(p.text)).wrap());
         }
     });
+}
+
+/// `Control1.Similar` compares every kind but audio and video.
+fn has_similar(f: &Found) -> bool {
+    f.kind != Kind::Media
 }
 
 fn relative_age(now: i64, mtime: i64) -> String {
@@ -1451,7 +1566,7 @@ impl vino_ui::eframe::App for SearchWindow {
     }
 }
 
-pub fn run(app_id: &str, query: &str) -> ExitCode {
+pub fn run(app_id: &str, start: Start<'_>) -> ExitCode {
     let look = super::saved_look();
     let app_title_bar = vino_ui::window::app_title_bar_unless(look.system_title_bar);
     let options = vino_ui::eframe::NativeOptions {
@@ -1469,7 +1584,10 @@ pub fn run(app_id: &str, query: &str) -> ExitCode {
         },
         ..Default::default()
     };
-    let query = query.to_owned();
+    let (query, like) = match start {
+        Start::Query(query) => (query.to_owned(), None),
+        Start::Similar(path) => (String::new(), Some(path.to_owned())),
+    };
     let result = vino_ui::eframe::run_native(
         TITLE,
         options,
@@ -1478,6 +1596,9 @@ pub fn run(app_id: &str, query: &str) -> ExitCode {
             theme::use_mode(&cc.egui_ctx, look.theme);
             theme::use_system_colours(&cc.egui_ctx, look.system_colors);
             let mut window = SearchWindow::with(&query, source::Runner::default());
+            if let Some(path) = like {
+                window.find_similar(path);
+            }
             window.app_title_bar = app_title_bar;
             window.formats = super::saved_formats();
             window.text_scale = theme::text_scale();
