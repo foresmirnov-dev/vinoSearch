@@ -64,7 +64,8 @@ With **Find by name** on in **File types**, the search window, `vinosearch menu`
 - The path, size and modified date are stored, about 300 bytes a file, without running a model.
 - A file is listed when its name has every word of the query, each from its start: `inv` finds `invoice.zip`.
 - Hidden files and [excluded folders](#default-exclusions) are left out.
-- Queries with [filters](#filters) and `code:` queries don't list names.
+- [Filters](using.md#filters) on type, size, modified date and folder apply to names too. With only filters, as in "files over 1 gb", names are listed newest first.
+- Camera, resolution, length and date taken aren't known for these files, so a query with one of those lists no names. Neither do `code:` queries.
 - KRunner and GNOME Shell don't show them, since both already search file names.
 
 ### Default exclusions

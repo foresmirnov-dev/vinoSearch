@@ -3,10 +3,12 @@
 //! with no model. A file indexed since its name was noted is left out of the
 //! answers and its row goes at the next check.
 
+use super::filter::Sql;
 use super::words::{expression, fold_yo};
 use super::{FileTypes, Kind, Query, Under, stamp_of};
 use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::types::Value;
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -171,30 +173,43 @@ pub struct Named {
     pub mtime: i64,
 }
 
-/// The files `query` finds by name: none for one with filters, which names
-/// aren't held to yet, or for code (pinned by
-/// `tests::a_query_with_filters_or_for_code_finds_no_names`).
+/// The names as the `files f` a filter's clauses ask about. With no `id` or
+/// `sha256`, what is only known of an indexed file, as a camera or a length,
+/// holds for none (pinned by
+/// `tests::a_filter_on_what_only_an_index_knows_finds_no_names`).
+const AS_FILES: &str =
+    "(SELECT id AS name_id, NULL AS id, NULL AS sha256, path, mtime, size FROM names) f";
+
+/// The files `query` finds by name, at most `limit`, less those gone: every
+/// word in the name, each from its start ("inv" finds `invoice.zip`), best
+/// first; newest first for filters alone. None for code.
 pub fn find(conn: &Connection, query: &Query, limit: usize) -> Result<Vec<Named>> {
-    if !query.taken.is_empty() || query.kinds.contains(&Kind::Code) {
+    if query.kinds.contains(&Kind::Code) {
         return Ok(Vec::new());
     }
-    named(conn, &query.text, limit)
-}
-
-/// Files whose name has every word of `query`, each from its start ("inv"
-/// finds `invoice.zip`), best first: at most `limit`, less those gone.
-fn named(conn: &Connection, query: &str, limit: usize) -> Result<Vec<Named>> {
-    let Some(words) = expression(query) else {
-        return Ok(Vec::new());
+    let mut sql = format!("SELECT f.path, f.mtime FROM {AS_FILES}");
+    let mut values: Vec<Value> = Vec::new();
+    let order = if query.lists_files() {
+        sql.push_str(" WHERE TRUE");
+        "f.mtime DESC, f.path"
+    } else {
+        let Some(words) = expression(&query.text) else {
+            return Ok(Vec::new());
+        };
+        let starts: Vec<String> = words.terms.iter().map(|t| format!("{t}*")).collect();
+        sql.push_str(" JOIN name_words w ON w.rowid = f.name_id WHERE name_words MATCH ?");
+        values.push(starts.join(" ").into());
+        "w.rank, f.mtime DESC"
     };
-    let starts: Vec<String> = words.terms.iter().map(|t| format!("{t}*")).collect();
-    let mut stmt = conn.prepare(
-        "SELECT n.path, n.mtime FROM name_words w JOIN names n ON n.id = w.rowid
-         WHERE name_words MATCH ?1
-           AND NOT EXISTS (SELECT 1 FROM files f WHERE f.path = n.path)
-         ORDER BY w.rank, n.mtime DESC",
-    )?;
-    let mut rows = stmt.query([starts.join(" ")])?;
+    for Sql { clause, value } in query.filter.sql() {
+        sql.push_str(&format!(" AND {clause}"));
+        values.push(value);
+    }
+    sql.push_str(&format!(
+        " AND NOT EXISTS (SELECT 1 FROM files g WHERE g.path = f.path) ORDER BY {order}"
+    ));
+    let mut stmt = conn.prepare(&sql)?;
+    let mut rows = stmt.query(params_from_iter(values))?;
     let mut found = Vec::new();
     while found.len() < limit {
         let Some(row) = rows.next()? else { break };
@@ -202,7 +217,8 @@ fn named(conn: &Connection, query: &str, limit: usize) -> Result<Vec<Named>> {
             path: row.get(0)?,
             mtime: row.get(1)?,
         };
-        if Path::new(&file.path).exists() {
+        let path = Path::new(&file.path);
+        if query.filter.takes_name(path) && path.exists() {
             found.push(file);
         }
     }
@@ -239,7 +255,8 @@ mod tests {
 
     fn found(dir: &Scratch, db: &Connection, query: &str) -> Vec<String> {
         let home = format!("{}/", dir.join("home").display());
-        let paths = named(db, query, 10).unwrap();
+        let query = Query::parse_for(db, query).unwrap();
+        let paths = find(db, &query, 10).unwrap();
         paths.iter().map(|n| n.path.replace(&home, "")).collect()
     }
 
@@ -259,14 +276,84 @@ mod tests {
         assert!(found(&dir, &db, "the lease for the flat").is_empty());
     }
 
+    /// Files of these sizes and ages in days, found by name.
+    fn sized(files: &[(&str, u64, u64)]) -> (Scratch, Connection) {
+        let dir = Scratch::new("names-sized");
+        let db = dir.db();
+        for (file, size, days) in files {
+            let path = dir.join("home").join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let file = fs::File::create(path).unwrap();
+            file.set_len(*size).unwrap();
+            let age = std::time::Duration::from_secs(days * 86_400);
+            file.set_modified(std::time::SystemTime::now() - age)
+                .unwrap();
+        }
+        add_root(&db, &dir.join("home")).unwrap();
+        check(&dir, &db, &types(true));
+        (dir, db)
+    }
+
     #[test]
-    fn a_query_with_filters_or_for_code_finds_no_names() {
+    fn a_name_is_held_to_the_size_date_and_folder_asked_for() {
+        let (dir, db) = sized(&[
+            ("lease-big.zip", 9_000_000, 400),
+            ("Old/lease-small.zip", 10, 1),
+        ]);
+        let found = |q: &str| found(&dir, &db, q);
+        assert_eq!(found("lease over 5 mb"), ["lease-big.zip"]);
+        assert_eq!(found("lease from last week"), ["Old/lease-small.zip"]);
+        assert_eq!(found("lease older than 1 year"), ["lease-big.zip"]);
+        assert_eq!(found("lease in old"), ["Old/lease-small.zip"]);
+    }
+
+    #[test]
+    fn filters_alone_list_names_newest_first() {
+        let (dir, db) = sized(&[
+            ("a.zip", 9_000_000, 3),
+            ("b.blend", 9_000_000, 1),
+            ("c.zip", 10, 2),
+        ]);
+        assert_eq!(found(&dir, &db, "files over 5 mb"), ["b.blend", "a.zip"]);
+    }
+
+    #[test]
+    fn a_type_that_is_off_is_found_by_its_type() {
+        let (dir, db) = sized(&[
+            ("trip.mp4", 10, 1),
+            ("trip.jpg", 10, 2),
+            ("trip.pdf", 10, 3),
+            ("trip.zip", 10, 4),
+        ]);
+        let found = |q: &str| found(&dir, &db, q);
+        assert_eq!(found("videos under 5 mb"), ["trip.mp4"]);
+        assert_eq!(found("photos under 5 mb"), ["trip.jpg"]);
+        assert_eq!(found("pdfs about trip"), ["trip.pdf"]);
+        assert_eq!(
+            found("files under 5 mb except photos"),
+            ["trip.mp4", "trip.pdf", "trip.zip"]
+        );
+    }
+
+    #[test]
+    fn a_filter_on_what_only_an_index_knows_finds_no_names() {
+        let (dir, db) = sized(&[("trip.mp4", 10, 1), ("trip.jpg", 10, 1)]);
+        for query in [
+            "videos longer than 1 minute",
+            "videos shorter than 1 hour",
+            "photos under 2 mp",
+            "photos taken last week",
+        ] {
+            assert!(!Query::parse(query).filter.is_empty(), "{query}");
+            assert!(found(&dir, &db, query).is_empty(), "{query}");
+        }
+    }
+
+    #[test]
+    fn a_code_query_finds_no_names() {
         let (dir, db) = home();
         check(&dir, &db, &types(true));
-        let count = |q: &str| find(&db, &Query::parse(q), 5).unwrap().len();
-        assert_eq!(count("lease"), 1);
-        assert_eq!(count("code: lease"), 0);
-        assert_eq!(count("lease over 5 mb"), 0);
+        assert!(found(&dir, &db, "code: lease").is_empty());
     }
 
     #[test]

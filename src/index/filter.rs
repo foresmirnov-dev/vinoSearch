@@ -16,6 +16,7 @@ mod rules;
 mod tests;
 mod vocabulary;
 
+use conditions::kind_by_name;
 pub use conditions::listed_kind;
 pub(super) use conditions::{Condition, DATE, FileType, Sql};
 #[cfg(test)]
@@ -50,7 +51,16 @@ impl Filter {
 
     /// Whether those a path decides all hold for `path`.
     pub(super) fn takes(&self, path: &Path) -> bool {
-        self.0.iter().all(|c| c.on_path(path) != Some(false))
+        self.holds(path, Some(listed_kind(path)))
+    }
+
+    /// As `takes`, for a file found by its name.
+    pub(super) fn takes_name(&self, path: &Path) -> bool {
+        self.holds(path, kind_by_name(path))
+    }
+
+    fn holds(&self, path: &Path, kind: Option<Kind>) -> bool {
+        self.0.iter().all(|c| c.on_path(path, kind) != Some(false))
     }
 }
 

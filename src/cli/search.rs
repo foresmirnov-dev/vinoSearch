@@ -95,16 +95,19 @@ pub fn search(
     if let Some(off) = off {
         eprintln!("{off}");
     }
+    let names = index::names::find(&conn, &query, n)?;
+    let names: Vec<String> = names.into_iter().map(|n| n.path).collect();
     if query.lists_files() {
         let hits = index::list(&conn, &query.filter, n)?;
         if json {
-            print_json(&query.taken, hits, Vec::new())?;
+            print_json(&query.taken, hits, names)?;
             return Ok(true);
         }
         for hit in hits {
             println!("{}", hit.path);
             print_copies(&hit);
         }
+        print_names(&names);
         return Ok(true);
     }
     let mut emb = embedder(openvino_dir, &s.device)?;
@@ -134,8 +137,6 @@ pub fn search(
         (t1 - t0).as_secs_f64() * 1e3,
         t1.elapsed().as_secs_f64() * 1e3
     );
-    let names = index::names::find(&conn, &query, n)?;
-    let names: Vec<String> = names.into_iter().map(|n| n.path).collect();
     if json {
         print_json(&query.taken, hits, names)?;
         return Ok(true);
@@ -154,10 +155,14 @@ pub fn search(
         );
         print_copies(&hit);
     }
+    print_names(&names);
+    Ok(true)
+}
+
+fn print_names(names: &[String]) {
     for path in names {
         println!("name   {path}");
     }
-    Ok(true)
 }
 
 /// Where in its file a hit is, as the text printed straight after the path:
