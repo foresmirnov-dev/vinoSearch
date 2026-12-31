@@ -15,6 +15,8 @@ use std::time::Instant;
 struct Document<'a> {
     filters: &'a [String],
     results: Vec<Match>,
+    /// Files whose contents aren't indexed, found by name.
+    names: Vec<String>,
 }
 
 /// A `Found` by the names `Control1.Search` documents, and the files with
@@ -63,9 +65,13 @@ fn to_four_places(score: f64) -> f64 {
     (score * 1e4).round() / 1e4
 }
 
-fn print_json(filters: &[String], hits: Vec<Hit>) -> Result<()> {
+fn print_json(filters: &[String], hits: Vec<Hit>, names: Vec<String>) -> Result<()> {
     let results = hits.into_iter().filter_map(Match::of).collect();
-    let document = Document { filters, results };
+    let document = Document {
+        filters,
+        results,
+        names,
+    };
     println!("{}", serde_json::to_string_pretty(&document)?);
     Ok(())
 }
@@ -92,7 +98,7 @@ pub fn search(
     if query.lists_files() {
         let hits = index::list(&conn, &query.filter, n)?;
         if json {
-            print_json(&query.taken, hits)?;
+            print_json(&query.taken, hits, Vec::new())?;
             return Ok(true);
         }
         for hit in hits {
@@ -128,8 +134,9 @@ pub fn search(
         (t1 - t0).as_secs_f64() * 1e3,
         t1.elapsed().as_secs_f64() * 1e3
     );
+    let names = names_for(&conn, &query, n)?;
     if json {
-        print_json(&query.taken, hits)?;
+        print_json(&query.taken, hits, names)?;
         return Ok(true);
     }
     for hit in hits {
@@ -146,7 +153,24 @@ pub fn search(
         );
         print_copies(&hit);
     }
+    for path in names {
+        println!("name   {path}");
+    }
     Ok(true)
+}
+
+/// The files `query` finds by name: none for one with filters, which names
+/// aren't held to yet, or for code (pinned by
+/// `tests::a_query_with_filters_or_for_code_finds_no_names`).
+fn names_for(
+    conn: &rusqlite::Connection,
+    query: &index::Query,
+    limit: usize,
+) -> Result<Vec<String>> {
+    if !query.taken.is_empty() || query.kinds.contains(&Kind::Code) {
+        return Ok(Vec::new());
+    }
+    index::names::named(conn, &query.text, limit)
 }
 
 /// Where in its file a hit is, as the text printed straight after the path:
@@ -201,7 +225,7 @@ pub fn similar(
     eprintln!("compared in {:.1} ms", t0.elapsed().as_secs_f64() * 1e3);
     hits.retain(|h| min_score.is_none_or(|m| h.score >= m));
     if json {
-        print_json(&[], hits)?;
+        print_json(&[], hits, Vec::new())?;
         return Ok(true);
     }
     for hit in hits {
@@ -260,6 +284,21 @@ mod tests {
     #[test]
     fn a_file_gone_since_it_was_indexed_is_not_in_json() {
         assert!(Match::of(hit(Kind::Text, "/nonexistent/gone.md", 1)).is_none());
+    }
+
+    #[test]
+    fn a_query_with_filters_or_for_code_finds_no_names() {
+        let dir = crate::index::test_support::Scratch::new("cli-names");
+        let db = dir.db();
+        std::fs::write(dir.join("lease.xyz"), "x").unwrap();
+        let mut formats = vinosearch_shared::config::Formats::default();
+        formats.names.enabled = Some(true);
+        let types = index::FileTypes::new(&formats).unwrap();
+        index::names::note_changed(&db, &dir.join("lease.xyz"), &types).unwrap();
+        let found = |q: &str| names_for(&db, &index::Query::parse(q), 5).unwrap().len();
+        assert_eq!(found("lease"), 1);
+        assert_eq!(found("code: lease"), 0);
+        assert_eq!(found("lease over 5 mb"), 0);
     }
 
     #[test]
