@@ -128,10 +128,6 @@ const fn joined<const N: usize>(a: &[&'static str], b: &[&'static str]) -> [&'st
 pub const DEFAULT_IMAGE_EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "heic", "heif", "avif", "svg",
 ];
-pub const HEIF_CONVERT_PACKAGES: &str =
-    "libheif-tools on Fedora, libheif-examples on Debian and Ubuntu, libheif on Arch";
-pub const RSVG_CONVERT_PACKAGES: &str =
-    "librsvg2-tools on Fedora, librsvg2-bin on Debian and Ubuntu, librsvg on Arch";
 
 pub fn index_share(percent: u8) -> Result<f64> {
     if !(1..=100).contains(&percent) {

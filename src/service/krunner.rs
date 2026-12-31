@@ -24,7 +24,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, mpsc};
-use vinosearch_shared::sandbox;
+use vinosearch_shared::{programs, sandbox};
 use zbus::interface;
 use zbus::message::Header;
 use zbus::{OwnedVariant, Variant};
@@ -738,7 +738,7 @@ struct Counted {
     chunks: i64,
     by_kind: [(i64, i64); 6],
     unread_sessions: i64,
-    undecodable: i64,
+    unread: index::Unread,
     roots: Vec<PathBuf>,
     partial: Vec<(String, i64, i64)>,
     media_partial: i64,
@@ -762,8 +762,7 @@ impl Counted {
             chunks,
             by_kind: index::counts_by_kind(conn)?,
             unread_sessions: index::unread_sessions(conn)?,
-            // With a decoder installed they are retried at the next start.
-            undecodable: index::undecodable(conn)?,
+            unread: index::Unread::of(conn)?,
             roots: index::roots(conn)?,
             partial: index::partial(conn, key::PARTIAL_MAX)?,
             media_partial: index::media_partial(conn)?,
@@ -1020,8 +1019,16 @@ impl Control {
                     .clone(),
             )),
         );
-        let no_decoder = counted.undecodable;
+        let no_decoder = counted.unread.undecodable(index::is_installed);
         out.insert(key::NO_DECODER.into(), owned(Variant::from(no_decoder)));
+        let mut missing = counted
+            .unread
+            .missing(model::ocr_present(&ocr_dir), index::is_installed);
+        if wants.media && !crate::extract::media::ffmpeg() {
+            missing.push(&programs::FFMPEG);
+        }
+        let missing: Vec<&str> = missing.iter().map(|p| p.name).collect();
+        out.insert(key::MISSING_PROGRAMS.into(), owned(Variant::from(missing)));
         let cache = crate::cache_dir().map_err(failed)?;
         out.insert(
             key::CACHE_BYTES.into(),

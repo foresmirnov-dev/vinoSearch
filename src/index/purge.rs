@@ -4,6 +4,7 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::BTreeSet;
 use std::path::Path;
+use vinosearch_shared::programs::{self, Program};
 
 /// Drop everything indexed under an excluded path. Returns files removed.
 pub fn purge(conn: &Connection, ex: &Excludes) -> Result<usize> {
@@ -103,6 +104,7 @@ fn drop_kind(tx: &Connection, kind: Kind) -> Result<usize> {
 
 /// A program some images need installed to be decoded.
 struct Decoder {
+    program: &'static Program,
     extensions: &'static [&'static str],
     installed: bool,
     /// In `meta` once the images skipped without it were tried again.
@@ -112,11 +114,13 @@ struct Decoder {
 fn decoders() -> [Decoder; 2] {
     [
         Decoder {
+            program: &programs::HEIF_CONVERT,
             extensions: crate::ml::vision::HEIF_EXTENSIONS,
             installed: crate::ml::vision::heif_convert().is_some(),
             retried: "retried.heif",
         },
         Decoder {
+            program: &programs::RSVG_CONVERT,
             extensions: &["svg"],
             installed: crate::extract::svg::rsvg_convert().is_some(),
             retried: "retried.svg",
@@ -140,14 +144,72 @@ fn undecoded() -> String {
     )
 }
 
-/// Images recorded without chunks because the program that decodes them isn't
-/// installed: what the Index page counts.
-pub fn undecodable(conn: &Connection) -> Result<i64> {
-    let mut n = 0;
-    for decoder in decoders().iter().filter(|d| !d.installed) {
-        n += count_undecoded(conn, decoder.extensions)?;
+/// Files recorded without chunks, by the program that reads them. Those of an
+/// installed one are broken, or about to be tried again.
+#[derive(Clone, Debug, Default)]
+pub struct Unread {
+    images: Vec<(&'static Program, i64)>,
+    pdfs: i64,
+}
+
+impl Unread {
+    pub fn of(conn: &Connection) -> Result<Self> {
+        let images = decoders()
+            .iter()
+            .map(|d| Ok((d.program, count_undecoded(conn, d.extensions)?)))
+            .collect::<Result<_>>()?;
+        let pdfs = conn.query_row(
+            &format!("SELECT count(*) FROM files WHERE {PDF_WITHOUT_TEXT}"),
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(Unread { images, pdfs })
     }
-    Ok(n)
+
+    /// Images waiting for a program that isn't installed.
+    pub fn undecodable(&self, installed: impl Fn(&Program) -> bool) -> i64 {
+        let waiting = self.images.iter().filter(|(p, _)| !installed(p));
+        waiting.map(|(_, n)| n).sum()
+    }
+
+    /// The programs that aren't installed and have files waiting for them.
+    /// Without the `ocr` model poppler would change nothing.
+    pub fn missing(
+        &self,
+        ocr: bool,
+        installed: impl Fn(&Program) -> bool,
+    ) -> Vec<&'static Program> {
+        let scans = (&programs::PDFTOPPM, if ocr { self.pdfs } else { 0 });
+        self.images
+            .iter()
+            .copied()
+            .chain([scans])
+            .filter(|(p, n)| *n > 0 && !installed(p))
+            .map(|(p, _)| p)
+            .collect()
+    }
+}
+
+/// Whether the indexer can use `program` now.
+pub fn is_installed(program: &Program) -> bool {
+    if *program == programs::PDFTOPPM {
+        return crate::ml::ocr::poppler();
+    }
+    decoders()
+        .iter()
+        .any(|d| d.program == program && d.installed)
+}
+
+/// How many of the programs that files wait for are installed.
+pub fn readers_installed() -> usize {
+    [
+        &programs::HEIF_CONVERT,
+        &programs::RSVG_CONVERT,
+        &programs::PDFTOPPM,
+    ]
+    .into_iter()
+    .filter(|p| is_installed(p))
+    .count()
 }
 
 fn count_undecoded(conn: &Connection, extensions: &[&str]) -> Result<i64> {
@@ -213,6 +275,11 @@ fn forget_undecoded(conn: &Connection, extensions: &[&str]) -> Result<usize> {
     Ok(n)
 }
 
+const PDF_WITHOUT_TEXT: &str = "lower(path) LIKE '%.pdf'
+   AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.file_id = files.id)
+   AND NOT EXISTS (SELECT 1 FROM files g JOIN chunks c ON c.file_id = g.id
+                   WHERE g.sha256 = files.sha256)";
+
 /// Forget the PDFs recorded with no text once OCR could read them as scans:
 /// with this OCR model, and poppler installed. Recorded in `meta`, so
 /// it happens once for each, not at every start. Returns files dropped.
@@ -234,13 +301,7 @@ pub fn retry_scans(conn: &Connection, ocr: bool) -> Result<usize> {
         return Ok(0);
     }
     let tx = conn.unchecked_transaction()?;
-    let n = tx.execute(
-        "DELETE FROM files WHERE lower(path) LIKE '%.pdf'
-           AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.file_id = files.id)
-           AND NOT EXISTS (SELECT 1 FROM files g JOIN chunks c ON c.file_id = g.id
-                           WHERE g.sha256 = files.sha256)",
-        [],
-    )?;
+    let n = tx.execute(&format!("DELETE FROM files WHERE {PDF_WITHOUT_TEXT}"), [])?;
     tx.execute(
         "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
         params![key, now],
@@ -478,9 +539,33 @@ mod tests {
         .unwrap();
         let _copy_of_decoded = file("/p/copy.heic", b"d");
         let _not_heif = file("/p/scan.pdf", b"e");
-        let heif = crate::ml::vision::HEIF_EXTENSIONS;
-        assert_eq!(count_undecoded(&conn, heif).unwrap(), 3);
+        let unread = Unread::of(&conn).unwrap();
+        assert_eq!(unread.undecodable(|_| false), 3);
+        assert_eq!(unread.undecodable(|_| true), 0);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_program_is_missing_only_while_files_wait_for_it() {
+        let dir = super::super::test_support::Scratch::new("missing-programs");
+        let conn = dir.db();
+        let missing = |ocr, installed: fn(&Program) -> bool| -> Vec<&str> {
+            let unread = Unread::of(&conn).unwrap();
+            let missing = unread.missing(ocr, installed);
+            missing.iter().map(|p| p.name).collect()
+        };
+        assert!(missing(true, |_| false).is_empty());
+        for path in ["/plan.svg", "/scan.pdf"] {
+            conn.execute(
+                "INSERT INTO files (path, mtime, size, sha256) VALUES (?1, 0, 0, ?1)",
+                [path],
+            )
+            .unwrap();
+        }
+        assert_eq!(missing(true, |_| false), ["rsvg-convert", "pdftoppm"]);
+        assert_eq!(missing(false, |_| false), ["rsvg-convert"]);
+        assert_eq!(missing(true, |p| p.name == "rsvg-convert"), ["pdftoppm"]);
+        assert!(missing(true, |_| true).is_empty());
     }
 
     #[test]
@@ -516,6 +601,7 @@ mod tests {
             )
             .unwrap();
             let decoder = Decoder {
+                program: &programs::RSVG_CONVERT,
                 extensions: &["svg"],
                 installed,
                 retried: "retried.svg",

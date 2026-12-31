@@ -52,13 +52,7 @@ fn launcher(given: Option<&str>, on_path: impl Fn(&str) -> bool) -> Result<Vec<S
 }
 
 pub(crate) fn on_path(name: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|p| {
-        std::env::split_paths(&p).any(|d| {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::metadata(d.join(name))
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
-    })
+    vinosearch_shared::programs::on_path(name).is_some()
 }
 
 /// `cmd` run on the host through flatpak-spawn, which passes its stdin and

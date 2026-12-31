@@ -8,17 +8,19 @@
 //! watchdog that kills one that stops producing output.
 
 use crate::ml::audio::{SAMPLE_RATE, WINDOW_SAMPLES};
+use crate::proc::Lookup;
 use anyhow::{Context, Result, bail, ensure};
 use image::RgbImage;
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use vinosearch_shared::programs::on_path;
 
 /// Generous for ffmpeg's decoders and its threads' stacks; `-threads 2` keeps the count down.
 const ADDRESS_SPACE: u64 = 2 << 30;
@@ -30,9 +32,6 @@ const MAX_SECONDS: f64 = 12.0 * 3600.0;
 /// that never fills.
 const STALL: Duration = Duration::from_secs(120);
 const PROBE_WALL: Duration = Duration::from_secs(30);
-/// Looked for again at most this often while ffmpeg is missing, so polled status doesn't walk PATH
-/// each time.
-const LOOK_AGAIN: Duration = Duration::from_secs(30);
 
 const SCENE: f64 = 0.3;
 const MIN_GAP: u32 = 5;
@@ -81,41 +80,12 @@ pub fn stamp(seconds: i64) -> String {
     }
 }
 
-/// ffmpeg and ffprobe, if both are on PATH. Found, kept; missing, looked for again every LOOK_AGAIN
-/// so installing shows without a restart.
+/// ffmpeg and ffprobe, if both are on PATH.
 pub fn ffmpeg() -> bool {
     static FOUND: Lookup = Lookup::new();
-    FOUND.get(Instant::now(), || {
-        crate::search::menu::on_path("ffmpeg") && crate::search::menu::on_path("ffprobe")
-    })
-}
-
-struct Lookup {
-    found: AtomicBool,
-    looked: Mutex<Option<Instant>>,
-}
-
-impl Lookup {
-    const fn new() -> Self {
-        Self {
-            found: AtomicBool::new(false),
-            looked: Mutex::new(None),
-        }
-    }
-
-    fn get(&self, now: Instant, look: impl FnOnce() -> bool) -> bool {
-        if self.found.load(Ordering::Relaxed) {
-            return true;
-        }
-        let mut looked = self.looked.lock().unwrap();
-        if looked.is_some_and(|at| now.saturating_duration_since(at) < LOOK_AGAIN) {
-            return false;
-        }
-        *looked = Some(now);
-        let found = look();
-        self.found.store(found, Ordering::Relaxed);
-        found
-    }
+    FOUND
+        .get(|| on_path("ffprobe").and_then(|_| on_path("ffmpeg")))
+        .is_some()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -971,28 +941,6 @@ mod tests {
         assert!(!d.stalled.load(Ordering::Relaxed));
         assert_eq!(d.read_up_to(&mut buf).unwrap(), 16);
         assert_eq!(&buf[..4], b"y\ny\n");
-    }
-
-    #[test]
-    fn ffmpeg_is_looked_for_again_only_while_missing_and_not_too_often() {
-        let found = Lookup::new();
-        let t0 = Instant::now();
-        let mut looks = 0;
-        let mut get = |after: u64, there: bool| {
-            found.get(t0 + Duration::from_secs(after), || {
-                looks += 1;
-                there
-            })
-        };
-        assert!(!get(0, false));
-        assert!(
-            !get(10, true),
-            "installed: not seen until LOOK_AGAIN has passed"
-        );
-        assert!(get(31, true));
-        assert!(get(32, false), "found: never looked for again");
-        assert!(get(3600, false));
-        assert_eq!(looks, 2);
     }
 
     /// The A/V spike's clip, seven segments with a cut between each

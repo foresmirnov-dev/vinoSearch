@@ -17,6 +17,7 @@ use vinosearch_shared::config::{
 
 use vinosearch_shared::dbus::{hold, seal};
 use vinosearch_shared::models;
+use vinosearch_shared::programs::{self, Program};
 
 use crate::control::{Link, NOT_INSTALLED, Request, Status};
 use crate::{doctor, integration, portal};
@@ -273,6 +274,7 @@ struct SettingsWindow {
     largest_for: Option<i64>,
     adding: Option<estimate::Pending>,
     estimator: estimate::Estimator,
+    has_wl_copy: fn() -> bool,
     focused: bool,
     kde_header: Option<theme::KdeHeader>,
     app_title_bar: bool,
@@ -332,6 +334,7 @@ impl SettingsWindow {
             largest_for: None,
             adding: None,
             estimator: estimate::run,
+            has_wl_copy,
             focused: true,
             kde_header: theme::kde_header(),
             app_title_bar: false,
@@ -964,6 +967,18 @@ fn page_margin(window: f32, wide: bool, bar: bool) -> egui::Margin {
             (false, false) => 12,
         },
         bottom: 0,
+    }
+}
+
+/// The Flatpak runs the host's.
+fn has_wl_copy() -> bool {
+    vinosearch_shared::sandbox::flatpak_id().is_some() || programs::on_path("wl-copy").is_some()
+}
+
+/// Nothing where the command isn't known.
+fn copy_install_command(ui: &mut egui::Ui, missing: &[&Program]) {
+    if let Some(command) = programs::install_command(missing) {
+        widgets::copy_button(ui, &command, "Copy install command").on_hover_text(&command);
     }
 }
 

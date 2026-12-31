@@ -39,6 +39,7 @@ fn window(page: Page, name: &str) -> (SettingsWindow, Receiver<Request>) {
     link.shared.lock().unwrap().largest = Some(vec![("/srv/notes/build".into(), 200)]);
     let mut w = SettingsWindow::with(Some(page), link, dir.join("config.toml"));
     w.estimator = estimated;
+    w.has_wl_copy = || true;
     w.models_dir = Some(dir.join("models"));
     w.editors = Some(vec![App {
         id: "org.kde.kate.desktop".into(),
@@ -790,6 +791,49 @@ fn the_index_page_says_why_power_holds_indexing() {
         h.get_by_label(says);
         assert!(h.query_by_role_and_label(Role::Button, "Stop").is_none());
     }
+}
+
+#[test]
+fn missing_programs_are_named_with_their_install_command_to_copy() {
+    let missing = [&programs::RSVG_CONVERT, &programs::WL_COPY];
+    let (mut w, _requests) = window(Page::Index, "missing-programs");
+    w.has_wl_copy = || false;
+    if let Some(Ok(s)) = &mut w.link.shared.lock().unwrap().status {
+        s.no_decoder = 4;
+        s.missing_programs = vec![&programs::RSVG_CONVERT];
+    }
+    let mut h = harness(w, WIDE, Theme::Light);
+    h.get_by_label_contains("4 images skipped. Install rsvg-convert for SVG files, and wl-copy");
+    let Some(command) = programs::install_command(&missing) else {
+        assert!(h.query_by_label("Copy install command").is_none());
+        return;
+    };
+    h.get_by_label("Copy install command").click();
+    let mut copied = None;
+    for _ in 0..4 {
+        h.step();
+        let commands = &h.output().platform_output.commands;
+        copied = copied.or(commands.iter().find_map(|c| match c {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        }));
+    }
+    assert_eq!(copied, Some(command));
+}
+
+#[test]
+fn nothing_missing_shows_no_row_for_it() {
+    let (w, _requests) = window(Page::Index, "nothing-missing");
+    let h = harness(w, WIDE, Theme::Light);
+    assert!(h.query_by_label_contains("Missing programs").is_none());
+}
+
+#[test]
+fn media_without_ffmpeg_says_what_to_install() {
+    let (mut w, _requests) = window(Page::FileTypes, "no-ffmpeg");
+    w.config.formats.media.enabled = Some(true);
+    let h = harness(w, WIDE, Theme::Light);
+    h.get_by_label_contains("Install ffmpeg for audio and video.");
 }
 
 #[test]
