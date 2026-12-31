@@ -638,8 +638,11 @@ fn check_unread(
         work.found_with_mtime(index::stale_with_mtime(conn, path, ex, types)?);
         return Ok(true);
     }
+    let settled = index::settled_unread(conn, path, types)?.is_some();
+    // Settling a file whose contents aren't indexed drops its name (pinned by
+    // `tests::a_new_file_found_by_name_is_kept_as_it_appears`).
     index::names::note_changed(conn, path, types)?;
-    if index::settled_unread(conn, path, types)?.is_some() {
+    if settled {
         st.files_seen += 1;
         return Ok(true);
     }
@@ -2153,6 +2156,38 @@ mod tests {
         h.write("kept.md", "apples and a longer line\n");
         h.status.work.changed([kept]);
         assert_eq!(loads_running(&h), 1, "a changed file still loads it");
+    }
+
+    #[test]
+    fn a_new_file_found_by_name_is_kept_as_it_appears() {
+        let h = Harness::new("names");
+        h.write("kept.md", "apples\n");
+        h.status.work.root(h.root());
+        h.run(|_| {});
+        let mut conn = index::open(&h.db()).unwrap();
+        let mut formats = Config::default().formats;
+        formats.names.enabled = Some(true);
+        let rules = Rules {
+            excludes: Config::default().excludes().unwrap(),
+            types: FileTypes::new(&formats).unwrap(),
+        };
+        let scene = h.write("scene.blend", "x\n");
+        let mut check = |path: &Path| {
+            check(
+                &mut conn,
+                &mut FakeEmbed::default(),
+                path,
+                &rules,
+                &mut index::Stats::default(),
+                &h.status.work,
+                &mut |_, _| Ok(()),
+            )
+            .unwrap();
+            !index::names::named(&conn, "scene", 5).unwrap().is_empty()
+        };
+        assert!(check(&scene));
+        fs::remove_file(&scene).unwrap();
+        assert!(!check(&scene));
     }
 
     #[test]
