@@ -734,6 +734,36 @@ fn a_folder_holds_what_is_anywhere_in_it() {
 }
 
 /// Each filter in `q`, and the query without it.
+#[test]
+fn a_query_for_one_kind_of_file_says_which() {
+    for (q, kind) in [
+        ("videos over 1 gb", "media"),
+        ("audio files about tents", "media"),
+        ("longer than 10 minutes", "media"),
+        ("photos of a boat", "image"),
+        ("pdfs about tax", "document"),
+        ("spreadsheets from last week", "document"),
+        ("code: retry a download", "code"),
+        ("code: retry in python", "code"),
+    ] {
+        assert_eq!(parse(q).only_kind(), Some(kind), "{q}");
+    }
+}
+
+#[test]
+fn a_query_for_more_than_one_kind_of_file_names_none() {
+    for q in [
+        "a boat",
+        "files over 5 mb",
+        "documents about tax",
+        "files except videos",
+        "how to compress a pdf",
+        "\"videos over 1 gb\"",
+    ] {
+        assert_eq!(parse(q).only_kind(), None, "{q}");
+    }
+}
+
 fn removable(q: &str) -> Vec<(String, String)> {
     let folders = indexed_folders(["/h/Downloads".into()]);
     Query::removable_at(q, NOW, &folders)

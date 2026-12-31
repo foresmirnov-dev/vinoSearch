@@ -187,6 +187,8 @@ pub struct SearchWindow {
     results: Vec<Found>,
     /// Those read from the query, unlike `filters`.
     typed_filters: Vec<TypedFilter>,
+    /// As `Answer::only_kind`.
+    only_kind: String,
     /// The search on screen and since when, until it is remembered.
     standing: Option<(Made, f64)>,
     remembered: Option<Made>,
@@ -227,6 +229,7 @@ impl SearchWindow {
             searching: false,
             results: Vec::new(),
             typed_filters: Vec::new(),
+            only_kind: String::new(),
             standing: None,
             remembered: None,
             past: Vec::new(),
@@ -429,6 +432,7 @@ impl SearchWindow {
                 Ok(answer) => {
                     self.results = answer.files;
                     self.typed_filters = answer.filters;
+                    self.only_kind = answer.only_kind;
                     self.error = None;
                     self.drop_a_type_filter_these_results_lack();
                     if self.selected().is_none() {
@@ -868,9 +872,10 @@ impl SearchWindow {
             };
             Some(RichText::new(hint).color(p.muted))
         } else if self.results.is_empty() {
-            let none = match &self.like {
-                Some(like) => format!("No files similar to “{}” found.", like.name()),
-                None => format!("No results found for “{}”.", self.searched),
+            let none = match (&self.like, self.formats.turned_off(&self.only_kind)) {
+                (Some(like), _) => format!("No files similar to “{}” found.", like.name()),
+                (None, Some(off)) => off.to_owned(),
+                (None, None) => format!("No results found for “{}”.", self.searched),
             };
             Some(RichText::new(none).color(p.muted))
         } else if shown.is_empty() {

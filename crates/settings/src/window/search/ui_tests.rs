@@ -66,6 +66,12 @@ impl Source for Fake {
         }
     }
 
+    fn only_kind(&mut self, query: &str) -> String {
+        let of_videos = query.starts_with("videos");
+        let kind = if of_videos { "media" } else { "" };
+        kind.to_owned()
+    }
+
     fn past(&mut self) -> Vec<Past> {
         self.past.clone()
     }
@@ -1101,6 +1107,32 @@ fn a_search_that_found_nothing_is_not_remembered() {
         settle(&mut h);
     }
     assert!(remembered(&asked_).is_empty());
+}
+
+fn finding_nothing(query: &str) -> Harness<'static, SearchWindow> {
+    let fake = Fake {
+        results: Vec::new(),
+        asked: Asked::default(),
+        past: Vec::new(),
+    };
+    let mut h = harness(SearchWindow::with(query, fake), WIDE);
+    answered(&mut h);
+    h
+}
+
+#[test]
+fn a_search_for_a_kind_that_is_off_says_so_until_it_is_on() {
+    let mut h = finding_nothing("videos over 1 gb");
+    h.get_by_label_contains("Audio and video aren't indexed.");
+    h.state_mut().formats.media.enabled = Some(true);
+    settle(&mut h);
+    h.get_by_label("No results found for “videos over 1 gb”.");
+}
+
+#[test]
+fn a_search_for_any_kind_blames_none() {
+    let h = finding_nothing("tents");
+    h.get_by_label("No results found for “tents”.");
 }
 
 #[test]

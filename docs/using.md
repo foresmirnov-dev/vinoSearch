@@ -46,7 +46,7 @@ Say what kind of file you want in the query and vinoSearch filters by it. The wo
 - A MB is 1,000,000 bytes.
 - Dates are when a photo was taken, if the photo says, and otherwise when the file was last modified. `modified` always means the file, and `taken` leaves out photos with no date in them, such as most screenshots.
 - A camera only counts if a photo in the index was taken with it, so "photos taken with grandma" is searched as typed. The maker, the model or part of either will do.
-- Only indexed files are found, so "videos over 1 gb" needs audio and video turned on in **File types**.
+- Only indexed files are found, so "videos over 1 gb" needs audio and video turned on in **File types**. The search window and the CLI say so when they're off.
 - `except invoices` leaves out files with "invoice" or "invoices" in their name. Files that only mention invoices stay. List several with `and`: "pdfs except invoices and receipts".
 - `not screenshots` leaves out images whose name or folder says "screenshot". A renamed screenshot still shows.
 - `not` needs a plural after it, so "images not loading" is searched as typed.

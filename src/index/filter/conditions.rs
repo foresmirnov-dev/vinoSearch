@@ -88,6 +88,25 @@ impl Condition {
         Self::Not(Box::new(self))
     }
 
+    /// The one kind of file this holds for. None for more than one:
+    /// "documents" are text files too.
+    pub fn only_kind(&self) -> Option<Kind> {
+        match self {
+            Self::Type(t) => t.only_kind(),
+            Self::Language(_) => Some(Kind::Code),
+            Self::Length(..) => Some(Kind::Media),
+            Self::Taken(..) | Self::Camera(_) | Self::Pixels(..) => Some(Kind::Image),
+            Self::Screenshot
+            | Self::Named(_)
+            | Self::Size(..)
+            | Self::Since(_)
+            | Self::Before(_)
+            | Self::Modified(..)
+            | Self::In(_)
+            | Self::Not(_) => None,
+        }
+    }
+
     pub fn sql(&self) -> Option<Sql> {
         let (clause, value) = match self {
             Self::Size(side, n) => (format!("f.size {} ?", side.operator()), Value::from(*n)),
@@ -167,6 +186,16 @@ pub enum FileType {
 impl FileType {
     pub fn has_length(self) -> bool {
         matches!(self, Self::Video | Self::Audio)
+    }
+
+    fn only_kind(self) -> Option<Kind> {
+        match self {
+            Self::Pdf | Self::Spreadsheet | Self::Presentation => Some(Kind::Document),
+            Self::Image => Some(Kind::Image),
+            Self::Video | Self::Audio => Some(Kind::Media),
+            Self::Code => Some(Kind::Code),
+            Self::Document => None,
+        }
     }
 
     fn holds(self, path: &Path) -> bool {
