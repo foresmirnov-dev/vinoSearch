@@ -12,7 +12,7 @@ publish = false
 [dependencies]
 vinosearch-shared = { path = "../shared" }
 anyhow = "1.0"
-vino-ui = { package = "vino-user-interface", version = "0.8.7", features = ["eframe"] }
+vino-ui = { package = "vino-user-interface", version = "0.8.7", features = ["eframe", "eframe-clipboard"] }
 serde_json = "1.0"
 zbus = "6"
 serde = "1.0"
