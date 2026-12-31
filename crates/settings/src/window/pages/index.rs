@@ -272,12 +272,14 @@ impl SettingsWindow {
                             egui::vec2(ui.available_width(), 6.0),
                             egui::Sense::hover(),
                         );
-                        ui.painter().rect_filled(rect, 3.0, p.pressed);
+                        ui.painter()
+                            .rect_filled(rect, theme::shape::full(6.0), p.pressed);
                         let done = egui::Rect::from_min_size(
                             rect.min,
                             egui::vec2(rect.width() * share.clamp(0.0, 1.0), 6.0),
                         );
-                        ui.painter().rect_filled(done, 3.0, p.kinds[0]);
+                        ui.painter()
+                            .rect_filled(done, theme::shape::full(6.0), p.kinds[0]);
                         None
                     },
                     |ui, _| {

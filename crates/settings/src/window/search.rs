@@ -757,7 +757,16 @@ impl SearchWindow {
             self.focus_first = true;
         }
         if self.searching {
-            widgets::spinner(ui);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                widgets::spinner(ui);
+                let shown = ui.label(
+                    RichText::new("Searching…")
+                        .size(12.5)
+                        .color(theme::palette(ui.ctx()).muted),
+                );
+                a11y::live(&shown);
+            });
         }
         if self.app_title_bar {
             window_buttons_at_the_top(ui);
@@ -1357,7 +1366,6 @@ impl SearchWindow {
     }
 
     fn list(&mut self, ui: &mut egui::Ui, title: &str, texts: &[&Found], first: &mut bool) {
-        let p = theme::palette(ui.ctx());
         ui.vertical(|ui| {
             result_list(ui, title);
             ui.set_max_width(ui.available_width().min(760.0));
@@ -1371,11 +1379,7 @@ impl SearchWindow {
                 to = to.or_else(|| arrows(ui, &response, i, texts.len(), 1, 0));
             }
             if let Some(rect) = last_rect {
-                ui.painter().hline(
-                    rect.left()..=rect.right(),
-                    rect.bottom(),
-                    egui::Stroke::new(1.0_f32, p.rule),
-                );
+                widgets::paint_list_end(ui, rect);
             }
             self.move_to(ui, to.map(|i| texts[i]));
         });
@@ -1753,14 +1757,13 @@ fn heading(ui: &mut egui::Ui, title: &str, name: &str, count: &str) {
     let shown = ui
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            let caps = ui.label(
-                RichText::new(title.to_uppercase())
+            let label = ui.label(
+                RichText::new(title)
                     .size(12.0)
                     .family(theme::semibold())
-                    .extra_letter_spacing(0.7)
                     .color(p.muted),
             );
-            a11y::decorative(ui, caps.id);
+            a11y::decorative(ui, label.id);
             let count = ui.label(RichText::new(count).size(12.0).color(p.muted));
             a11y::decorative(ui, count.id);
         })
