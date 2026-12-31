@@ -354,6 +354,32 @@ pub fn min_score(score: Option<f32>, default: f32) -> Result<f32> {
 }
 
 impl Formats {
+    /// Said when `kind`, a `dbus::results` value, is all a search could have
+    /// found and it is turned off. None for one that is on, or always is.
+    pub fn turned_off(&self, kind: &str) -> Option<&'static str> {
+        use crate::dbus::results;
+        let (on, said) = match kind {
+            results::DOCUMENT => (
+                self.documents_enabled(),
+                "Documents aren't indexed. Turn them on in the settings, under File types.",
+            ),
+            results::IMAGE => (
+                self.images_enabled(),
+                "Images aren't indexed. Turn them on in the settings, under File types.",
+            ),
+            results::CODE => (
+                self.code_enabled(),
+                "Source code isn't indexed. Turn it on in the settings, under File types.",
+            ),
+            results::MEDIA => (
+                self.media_enabled(),
+                "Audio and video aren't indexed. Turn them on in the settings, under File types.",
+            ),
+            _ => return None,
+        };
+        (!on).then_some(said)
+    }
+
     pub fn images_enabled(&self) -> bool {
         self.images.enabled.unwrap_or(false)
     }
@@ -1097,6 +1123,28 @@ mod tests {
         assert!(!Config::default().formats.sessions_enabled());
         let c: Config = toml::from_str("[formats.sessions]\nenabled = true\n").unwrap();
         assert!(c.formats.sessions_enabled());
+    }
+
+    #[test]
+    fn only_a_kind_that_is_off_is_said_to_be() {
+        use crate::dbus::results;
+        let off = Formats::default();
+        let on: Config = toml::from_str(
+            "[formats]\nimages.enabled = true\ndocuments.enabled = true\n\
+             code.enabled = true\nmedia.enabled = true\n",
+        )
+        .unwrap();
+        for kind in [
+            results::DOCUMENT,
+            results::IMAGE,
+            results::CODE,
+            results::MEDIA,
+        ] {
+            assert!(off.turned_off(kind).is_some(), "{kind}");
+            assert_eq!(on.formats.turned_off(kind), None, "{kind}");
+        }
+        assert_eq!(off.turned_off(results::TEXT), None);
+        assert_eq!(off.turned_off(""), None);
     }
 
     #[test]

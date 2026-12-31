@@ -27,6 +27,7 @@ use anyhow::Result;
 use folders::Folders;
 use rusqlite::Connection;
 use std::path::Path;
+use vinosearch_shared::dbus::results;
 
 /// What a file must be: every condition holds.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -164,6 +165,20 @@ impl Query {
     /// Filters and nothing to search for: the files that match, newest first.
     pub fn lists_files(&self) -> bool {
         self.text.is_empty() && !self.filter.is_empty()
+    }
+
+    /// The one kind of file this can find, as a `results` value; None for any.
+    pub fn only_kind(&self) -> Option<&'static str> {
+        let of_filters = self.filter.0.iter().find_map(Condition::only_kind);
+        let of_scope = (self.kinds == [Kind::Code]).then_some(Kind::Code);
+        of_scope.or(of_filters).map(|kind| match kind {
+            Kind::Text => results::TEXT,
+            Kind::Document => results::DOCUMENT,
+            Kind::Image => results::IMAGE,
+            Kind::Code => results::CODE,
+            Kind::Session => results::SESSION,
+            Kind::Media => results::MEDIA,
+        })
     }
 
     /// Whether there is enough typed to search. A launcher's minimum is about

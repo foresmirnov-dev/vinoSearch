@@ -108,6 +108,9 @@ pub struct TypedFilter {
 pub struct Answer {
     pub files: Vec<Found>,
     pub filters: Vec<TypedFilter>,
+    /// The one kind of file the query can find, as a `results` value; empty
+    /// for any. Only asked when nothing was found.
+    pub only_kind: String,
 }
 
 pub trait Source: Send + 'static {
@@ -119,6 +122,8 @@ pub trait Source: Send + 'static {
     /// The filters typed in `query`; none if they can't be had, as from a
     /// runner older than this window.
     fn filters(&mut self, query: &str) -> Vec<TypedFilter>;
+    /// As `Answer::only_kind`; empty if it can't be had, as from an older runner.
+    fn only_kind(&mut self, query: &str) -> String;
     /// Past searches; none if they can't be had, as from an older runner.
     fn past(&mut self) -> Vec<Past>;
     /// `filters` is `Filters::to_text`. Nothing is said if it fails.
@@ -241,6 +246,11 @@ fn run(source: &mut impl Source, out: &Mutex<Answers>, ask: Ask) {
     let (result, done) = match ask {
         Ask::Search(n, query) => {
             let answer = source.search(&query).map(|files| Answer {
+                only_kind: if files.is_empty() {
+                    source.only_kind(&query)
+                } else {
+                    String::new()
+                },
                 files,
                 filters: source.filters(&query),
             });
@@ -250,7 +260,7 @@ fn run(source: &mut impl Source, out: &Mutex<Answers>, ask: Ask) {
         Ask::Similar(n, path) => {
             let answer = source.similar(&path).map(|files| Answer {
                 files,
-                filters: Vec::new(),
+                ..Answer::default()
             });
             out.lock().unwrap_or_else(|e| e.into_inner()).results = Some((n, answer));
             return;
@@ -386,6 +396,10 @@ impl Source for Runner {
                 query_without,
             })
             .collect()
+    }
+
+    fn only_kind(&mut self, query: &str) -> String {
+        self.invoke("OnlyKind", &(query,)).unwrap_or_default()
     }
 
     fn past(&mut self) -> Vec<Past> {

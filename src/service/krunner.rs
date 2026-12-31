@@ -1176,6 +1176,13 @@ impl Control {
         index::Query::removable(&db, &query).map_err(failed)
     }
 
+    /// The one kind of file `query` can find, as `Search` names them; empty for any.
+    fn only_kind(&self, query: String) -> zbus::fdo::Result<String> {
+        let db = self.db.lock().map_err(failed)?;
+        let query = index::Query::parse_for(&db, &query).map_err(failed)?;
+        Ok(query.only_kind().unwrap_or_default().to_owned())
+    }
+
     /// The search window's past searches as (query, filters, saved): saved ones, then recent
     /// ones, each newest first. `filters` is as the window wrote it.
     fn searches(&self) -> zbus::fdo::Result<Vec<index::searches::Past>> {

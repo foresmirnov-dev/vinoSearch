@@ -85,6 +85,10 @@ pub fn search(
     if !query.taken.is_empty() {
         eprintln!("filters: {}", query.taken.join(", "));
     }
+    let off = query.only_kind().and_then(|k| s.file.formats.turned_off(k));
+    if let Some(off) = off {
+        eprintln!("{off}");
+    }
     if query.lists_files() {
         let hits = index::list(&conn, &query.filter, n)?;
         if json {
