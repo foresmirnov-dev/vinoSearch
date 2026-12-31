@@ -29,6 +29,13 @@ pub enum Kind {
     Media,
 }
 
+pub fn file_name(path: &str) -> &str {
+    Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(path)
+}
+
 /// One file a search found.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found {
@@ -48,10 +55,7 @@ pub struct Found {
 
 impl Found {
     pub fn name(&self) -> &str {
-        Path::new(&self.path)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(&self.path)
+        file_name(&self.path)
     }
 
     pub fn folder(&self) -> &Path {
@@ -110,6 +114,8 @@ pub trait Source: Send + 'static {
     /// The window is open: a search is likely.
     fn prepare(&mut self);
     fn search(&mut self, query: &str) -> Result<Vec<Found>, String>;
+    /// The indexed files most like the one at `path`, best first.
+    fn similar(&mut self, path: &str) -> Result<Vec<Found>, String>;
     /// The filters typed in `query`; none if they can't be had, as from a
     /// runner older than this window.
     fn filters(&mut self, query: &str) -> Vec<TypedFilter>;
@@ -135,6 +141,8 @@ pub trait Source: Send + 'static {
 pub enum Ask {
     /// The query, and a number the answer comes back with.
     Search(u64, String),
+    /// The file to find others like, and a number as `Search` has.
+    Similar(u64, String),
     Open(String, u32),
     Play(String, u32),
     OpenFolder(String),
@@ -212,9 +220,9 @@ fn newest_search(
     out: &Mutex<Answers>,
     mut ask: Ask,
 ) -> Ask {
-    while let Ask::Search(..) = ask {
+    while let Ask::Search(..) | Ask::Similar(..) = ask {
         match rx.try_recv() {
-            Ok(next @ Ask::Search(..)) => ask = next,
+            Ok(next @ (Ask::Search(..) | Ask::Similar(..))) => ask = next,
             Ok(other) => {
                 run(source, out, ask);
                 ask = other;
@@ -226,11 +234,6 @@ fn newest_search(
 }
 
 fn run(source: &mut impl Source, out: &Mutex<Answers>, ask: Ask) {
-    let name = |path: &str| {
-        Path::new(path)
-            .file_name()
-            .map_or(path.to_owned(), |n| n.to_string_lossy().into_owned())
-    };
     let lists_past = matches!(
         ask,
         Ask::Past | Ask::Remember(..) | Ask::Save(..) | Ask::Unsave(_) | Ask::Forget(_)
@@ -244,11 +247,19 @@ fn run(source: &mut impl Source, out: &Mutex<Answers>, ask: Ask) {
             out.lock().unwrap_or_else(|e| e.into_inner()).results = Some((n, answer));
             return;
         }
+        Ask::Similar(n, path) => {
+            let answer = source.similar(&path).map(|files| Answer {
+                files,
+                filters: Vec::new(),
+            });
+            out.lock().unwrap_or_else(|e| e.into_inner()).results = Some((n, answer));
+            return;
+        }
         Ask::Open(path, at) => (source.open(&path, at), None),
         Ask::Play(path, second) => (source.play(&path, second), None),
         Ask::OpenFolder(path) => (source.open_folder(&path), None),
         Ask::Copy(path) => {
-            let done = format!("Copied {}", name(&path));
+            let done = format!("Copied {}", file_name(&path));
             (source.copy(&path), Some(done))
         }
         Ask::Past => (Ok(()), None),
@@ -278,6 +289,29 @@ pub struct Runner {
 }
 
 type Row = (String, String, f64, String, String, u32, i64);
+
+/// `Similar` ranks every file it can compare and drops none for a low score,
+/// so past the first few they have little in common.
+const MOST_SIMILAR: u32 = 30;
+
+fn found((path, kind, score, snippet, unit, at, mtime): Row) -> Found {
+    Found {
+        path,
+        kind: match kind.as_str() {
+            results::TEXT => Kind::Text,
+            results::DOCUMENT => Kind::Document,
+            results::CODE => Kind::Code,
+            results::SESSION => Kind::Session,
+            results::MEDIA => Kind::Media,
+            _ => Kind::Image,
+        },
+        score,
+        snippet,
+        unit,
+        at,
+        mtime,
+    }
+}
 
 impl Runner {
     /// Calls `method` on the runner, connecting first if there is no
@@ -334,25 +368,13 @@ impl Source for Runner {
     fn search(&mut self, query: &str) -> Result<Vec<Found>, String> {
         let rows: zbus::Result<Vec<Row>> = self.invoke("Search", &(query, results::MAX));
         let rows = rows.map_err(|e| self.explain(e))?;
-        Ok(rows
-            .into_iter()
-            .map(|(path, kind, score, snippet, unit, at, mtime)| Found {
-                path,
-                kind: match kind.as_str() {
-                    results::TEXT => Kind::Text,
-                    results::DOCUMENT => Kind::Document,
-                    results::CODE => Kind::Code,
-                    results::SESSION => Kind::Session,
-                    results::MEDIA => Kind::Media,
-                    _ => Kind::Image,
-                },
-                score,
-                snippet,
-                unit,
-                at,
-                mtime,
-            })
-            .collect())
+        Ok(rows.into_iter().map(found).collect())
+    }
+
+    fn similar(&mut self, path: &str) -> Result<Vec<Found>, String> {
+        let rows: zbus::Result<Vec<Row>> = self.invoke("Similar", &(path, MOST_SIMILAR));
+        let rows = rows.map_err(|e| self.explain(e))?;
+        Ok(rows.into_iter().map(found).collect())
     }
 
     fn filters(&mut self, query: &str) -> Vec<TypedFilter> {

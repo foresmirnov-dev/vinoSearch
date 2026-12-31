@@ -75,7 +75,9 @@ These are searched as typed, with no filters: questions ("how to upload files ov
 
 Select **Show all results** on a KRunner match, or click the vinoSearch icon next to GNOME Shell results, to open the search window (`vinosearch-settings`). It shows matching files with image thumbnails, snippets, line or page numbers, and filters for category, folder, date, and file type.
 
-Press `Enter` or double-click a result to open it. Action buttons at the bottom provide **Open folder** and **Copy file** (requires `wl-copy`).
+Press `Enter` or double-click a result to open it. Action buttons at the bottom provide **Open folder**, **Copy file** (requires `wl-copy`) and **Find similar**.
+
+**Find similar**, also an action on KRunner matches, lists the 30 indexed files most like the selected one. Text, documents and sessions are compared with each other, code with code and images with images. It isn't available for audio and video. To go back to your search, click the file's name above the results.
 
 [Filters](#filters) typed in the query show above the results. Click one to take it out of the search box and search again.
 

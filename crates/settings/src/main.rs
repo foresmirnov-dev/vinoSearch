@@ -15,6 +15,7 @@ vinosearch-settings: vinoSearch settings and search window
 
 Usage: vinosearch-settings [--page index|folders|file-types|search|security|model|hardware|integration|about]
        vinosearch-settings --search [QUERY]
+       vinosearch-settings --similar FILE
        vinosearch-settings --version
        vinosearch-settings --remind [--install]
                               what the search service runs for update reminders
@@ -26,7 +27,13 @@ fn main() -> ExitCode {
         [] => window::run(&vinosearch_shared::dbus::names().app_id, None),
         ["--page", page] => window::run(&vinosearch_shared::dbus::names().app_id, Some(page)),
         ["--search", ref query @ ..] => {
-            window::search::run(&vinosearch_shared::dbus::names().app_id, &query.join(" "))
+            let query = query.join(" ");
+            let start = window::search::Start::Query(&query);
+            window::search::run(&vinosearch_shared::dbus::names().app_id, start)
+        }
+        ["--similar", path] => {
+            let start = window::search::Start::Similar(path);
+            window::search::run(&vinosearch_shared::dbus::names().app_id, start)
         }
         ["--remind"] => updates::remind(false),
         ["--remind", "--install"] => updates::remind(true),

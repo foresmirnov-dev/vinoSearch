@@ -258,6 +258,9 @@ fn session_place(h: &Hit) -> Option<String> {
 
 fn match_actions(h: &Hit, plays: bool) -> Vec<&'static str> {
     let mut out = vec![OPEN_FOLDER, SHOW_ALL];
+    if h.kind != Kind::Media {
+        out.insert(1, FIND_SIMILAR);
+    }
     if h.kind == Kind::Session {
         let other = match Part::of(h.line).0 {
             Part::Summary => Some(OPEN_TRANSCRIPT),
@@ -506,6 +509,11 @@ impl Runner {
                 "document-open-folder".into(),
             ),
             (
+                FIND_SIMILAR.into(),
+                "Find similar".into(),
+                "edit-find".into(),
+            ),
+            (
                 SHOW_ALL.into(),
                 "Show all results".into(),
                 "view-list-icons".into(),
@@ -537,6 +545,12 @@ impl Runner {
         if action_id == SHOW_ALL {
             let query = self.query.lock().unwrap_or_else(|e| e.into_inner()).clone();
             launch_settings(&["--search", &query]);
+            return;
+        }
+        if action_id == FIND_SIMILAR {
+            if indexed(&self.db, &match_id, "finding files similar to") {
+                launch_settings(&["--similar", &match_id]);
+            }
             return;
         }
         record_open(&self.db, &self.config, &match_id);
@@ -670,6 +684,7 @@ impl Gnome {
 }
 
 const SHOW_ALL: &str = "show-all";
+const FIND_SIMILAR: &str = "find-similar";
 const OPEN_FOLDER: &str = "open-folder";
 const OPEN_SUMMARY: &str = "open-summary";
 const OPEN_TRANSCRIPT: &str = "open-transcript";
@@ -1803,17 +1818,33 @@ mod tests {
             subtext.starts_with("Transcript at 01:12 · 2026-10-27 14:05, 43 min"),
             "{subtext}"
         );
-        assert_eq!(actions, [OPEN_SUMMARY, OPEN_FOLDER, SHOW_ALL]);
+        assert_eq!(actions, [OPEN_SUMMARY, OPEN_FOLDER, FIND_SIMILAR, SHOW_ALL]);
         assert_eq!(line, Some(6));
         let summary = crate::extract::session::SUMMARY_LINES as i64 + 1;
         let (_, subtext, actions, line) = session(summary);
         assert!(subtext.starts_with("Summary, AI-generated · "), "{subtext}");
-        assert_eq!(actions, [OPEN_TRANSCRIPT, OPEN_FOLDER, SHOW_ALL]);
+        assert_eq!(
+            actions,
+            [OPEN_TRANSCRIPT, OPEN_FOLDER, FIND_SIMILAR, SHOW_ALL]
+        );
         assert_eq!(line, None);
-        let m = to_match(hit(Kind::Text, 0.8, "/n.md"), FLOORS, None);
-        let actions = Vec::<String>::try_from(m.5.get("actions").cloned().unwrap()).unwrap();
-        assert_eq!(actions, [OPEN_FOLDER, SHOW_ALL]);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn every_match_but_audio_and_video_offers_similar_files() {
+        for (kind, path) in [
+            (Kind::Text, "/n.md"),
+            (Kind::Document, "/d.pdf"),
+            (Kind::Document, "/read-in-an-image.png"),
+            (Kind::Image, "/p.jpg"),
+            (Kind::Code, "/c.rs"),
+        ] {
+            let actions = match_actions(&hit(kind, 0.8, path), false);
+            assert_eq!(actions, [OPEN_FOLDER, FIND_SIMILAR, SHOW_ALL], "{path}");
+        }
+        let actions = match_actions(&hit(Kind::Media, 0.8, "/v.mp4"), false);
+        assert_eq!(actions, [OPEN_FOLDER, SHOW_ALL]);
     }
 
     #[test]
