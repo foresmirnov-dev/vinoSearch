@@ -49,7 +49,7 @@ min_score = 0.68
 max_minutes = 60            # off by default; skip longer audio and video files
 
 [formats.names]
-enabled = true              # off by default; finds other files by name, from the CLI
+enabled = true              # off by default; finds other files by name
 ```
 
 Audio and video indexing requires `ffmpeg`, runs on AC power after other indexing finishes, and downloads the audio and vision encoders.

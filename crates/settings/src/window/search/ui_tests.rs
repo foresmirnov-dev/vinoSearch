@@ -36,6 +36,12 @@ impl Source for Fake {
         Ok(self.results.clone())
     }
 
+    /// One, for "archive" alone.
+    fn names(&mut self, query: &str) -> Vec<Found> {
+        let zip = found("/srv/old/archive.zip", Kind::Name, "", "", 0, 3);
+        (query == "archive").then_some(zip).into_iter().collect()
+    }
+
     /// Everything but the file itself; "budget.pdf" can't be compared.
     fn similar(&mut self, path: &str) -> Result<Vec<Found>, String> {
         self.asked
@@ -1102,6 +1108,50 @@ fn audio_and_video_have_no_similar_files_to_find() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn a_file_found_by_name_is_listed_last_and_opens() {
+    let (w, asked_, dir) = window("archive", "by-name");
+    let mut h = harness(w, WIDE);
+    answered(&mut h);
+    h.get_by_role_and_label(Role::Heading, "Other files (1)");
+    let listed = &options(&h, "Other files")[0];
+    assert_eq!(
+        listed.accesskit_node().label().as_deref(),
+        Some("archive.zip, in /srv/old")
+    );
+    listed.click();
+    settle(&mut h);
+    assert_eq!(h.state().order.last().unwrap(), "/srv/old/archive.zip");
+    assert!(!has_button(&h, "Find similar archive.zip"));
+    press(&mut h, "Open archive.zip");
+    asked(
+        &asked_,
+        &mut h,
+        &Ask::Open("/srv/old/archive.zip".into(), 0),
+    );
+    h.get_by_role_and_label(Role::CheckBox, "Other files (1)")
+        .click();
+    settle(&mut h);
+    assert!(options(&h, "Other files").is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn other_files_have_a_filter_only_while_names_are_on() {
+    let (w, _asked, dir) = window("camping", "name-filter");
+    let mut h = harness(w, WIDE);
+    answered(&mut h);
+    let filter = |h: &Harness<'_, SearchWindow>| {
+        h.query_by_role_and_label(Role::CheckBox, "Other files (0)")
+            .is_some()
+    };
+    assert!(!filter(&h));
+    h.state_mut().formats.names.enabled = Some(true);
+    settle(&mut h);
+    assert!(filter(&h));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn has_button(h: &Harness<'_, SearchWindow>, name: &str) -> bool {
     h.query_by_role_and_label(Role::Button, name).is_some()
 }
@@ -1235,7 +1285,7 @@ fn a_search_is_saved_with_its_filters_and_unsaved() {
     settle(&mut h);
     press(&mut h, "Save search");
     until(&mut h, "the save", |w| w.is_saved());
-    let kept = past("camping", r#"{"images":false}"#, true);
+    let kept = past("camping", r#"{"images":false,"names":true}"#, true);
     assert_eq!(h.state().past, [kept]);
     h.state_mut().filters.images = true;
     settle(&mut h);

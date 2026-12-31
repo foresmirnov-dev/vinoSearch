@@ -60,8 +60,18 @@ const MENU_WIDTH: f32 = 180.0;
 const MENU_MIN: f32 = 140.0;
 const MENU_ICON: f32 = 16.0 + 6.0;
 const HEADER_INSET: f32 = 20.0;
+/// Files whose contents aren't indexed, as a section and a filter.
+const BY_NAME: &str = "Other files";
 /// Sections shown as grids: a video's thumbnail is its picture.
 const GRIDS: [(&str, [Kind; 1]); 2] = [("Images", [Kind::Image]), ("Media", [Kind::Media])];
+/// Sections shown as lists, under the grids.
+const LISTS: [(&str, &[Kind]); 2] = [
+    (
+        "Text and documents",
+        &[Kind::Text, Kind::Document, Kind::Code, Kind::Session],
+    ),
+    (BY_NAME, &[Kind::Name]),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Modified {
@@ -110,6 +120,7 @@ struct Filters {
     code: bool,
     sessions: bool,
     media: bool,
+    names: bool,
     folder: Option<String>,
     modified: Modified,
     extension: Option<String>,
@@ -124,6 +135,7 @@ impl Default for Filters {
             code: true,
             sessions: true,
             media: true,
+            names: true,
             folder: None,
             modified: Modified::Any,
             extension: None,
@@ -140,6 +152,7 @@ impl Filters {
             Kind::Code => self.code,
             Kind::Session => self.sessions,
             Kind::Media => self.media,
+            Kind::Name => self.names,
         };
         kind && self
             .folder
@@ -459,7 +472,8 @@ impl SearchWindow {
         let mut drawn: Vec<&Found> = shown.iter().collect();
         drawn.sort_by_key(|f| {
             let grid = GRIDS.iter().position(|(_, kinds)| kinds.contains(&f.kind));
-            grid.unwrap_or(GRIDS.len())
+            let list = LISTS.iter().position(|(_, kinds)| kinds.contains(&f.kind));
+            (grid.unwrap_or(GRIDS.len()), list)
         });
         self.order = drawn.into_iter().map(|f| f.path.clone()).collect();
         self.selection.keep_shown(&self.order);
@@ -886,6 +900,7 @@ impl SearchWindow {
         }
         let saved = (!self.searched.is_empty()).then(|| self.is_saved());
         let mut save = false;
+        let names_on = self.formats.names_enabled() || count(Kind::Name) > 0;
         let filters = &mut self.filters;
         let wrap_at = ui.max_rect().right();
         ui.horizontal_wrapped(|ui| {
@@ -899,6 +914,9 @@ impl SearchWindow {
                 (&mut filters.media, "Media", Kind::Media),
             ] {
                 widgets::toggle_chip(ui, on, label, Some(count(kind)));
+            }
+            if names_on {
+                widgets::toggle_chip(ui, &mut filters.names, BY_NAME, Some(count(Kind::Name)));
             }
             keep_the_menus_together(ui, p, wrap_at);
 
@@ -1025,13 +1043,15 @@ impl SearchWindow {
                 self.grid(ui, title, &tiles, &mut first);
             }
         }
-        let texts = of(&[Kind::Text, Kind::Document, Kind::Code, Kind::Session]);
-        if !texts.is_empty() {
-            if any {
-                ui.add_space(10.0);
+        for (title, kinds) in LISTS {
+            let files = of(kinds);
+            if !files.is_empty() {
+                if std::mem::replace(&mut any, true) {
+                    ui.add_space(10.0);
+                }
+                section(ui, title, files.len());
+                self.list(ui, title, &files, &mut first);
             }
-            section(ui, "Text and documents", texts.len());
-            self.list(ui, &texts, &mut first);
         }
     }
 
@@ -1147,7 +1167,7 @@ impl SearchWindow {
         let bg = ui.painter().add(egui::Shape::Noop);
         let size = egui::vec2(ui.available_width(), PAST_ROW);
         let (rect, row) = ui.allocate_exact_size(size, Sense::click());
-        let summary = s.filters.summary();
+        let summary = s.filters.summary(self.formats.names_enabled());
         let name = if summary.is_empty() {
             s.query.clone()
         } else {
@@ -1336,10 +1356,10 @@ impl SearchWindow {
         }
     }
 
-    fn list(&mut self, ui: &mut egui::Ui, texts: &[&Found], first: &mut bool) {
+    fn list(&mut self, ui: &mut egui::Ui, title: &str, texts: &[&Found], first: &mut bool) {
         let p = theme::palette(ui.ctx());
         ui.vertical(|ui| {
-            result_list(ui, "Text and documents");
+            result_list(ui, title);
             ui.set_max_width(ui.available_width().min(760.0));
             ui.spacing_mut().item_spacing.y = 0.0;
             let mut to = None;
@@ -1577,9 +1597,9 @@ fn hover_preview(response: &egui::Response, f: &Found, now: i64) {
     });
 }
 
-/// `Control1.Similar` compares every kind but audio and video.
+/// `Control1.Similar` compares every kind but audio and video, by contents.
 fn has_similar(f: &Found) -> bool {
-    f.kind != Kind::Media
+    !matches!(f.kind, Kind::Media | Kind::Name)
 }
 
 fn relative_age(now: i64, mtime: i64) -> String {

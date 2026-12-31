@@ -2183,7 +2183,7 @@ mod tests {
                 &mut |_, _| Ok(()),
             )
             .unwrap();
-            !index::names::named(&conn, "scene", 5).unwrap().is_empty()
+            index::names::has(&conn, path.to_str().unwrap()).unwrap()
         };
         assert!(check(&scene));
         fs::remove_file(&scene).unwrap();

@@ -11,7 +11,7 @@ use vinosearch_shared::dbus::results;
 /// One file as `Control1.Search` returns it. The fields' order is the
 /// D-Bus struct the window reads (pinned by
 /// `tests::found_goes_over_d_bus_as_the_struct_ssdssux`).
-#[derive(Debug, Clone, PartialEq, serde::Serialize, zbus::zvariant::Type)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, zbus::zvariant::Type)]
 pub struct Found {
     pub path: String,
     /// One of `results::*`.
