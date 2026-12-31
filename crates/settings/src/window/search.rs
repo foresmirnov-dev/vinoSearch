@@ -28,10 +28,12 @@ use vinosearch_shared::config::Formats;
 
 mod examples;
 mod past;
+mod selection;
 mod source;
 mod thumbs;
 
 use past::Past;
+use selection::Selection;
 use source::{Ask, Found, Kind, Link, Source, TypedFilter, file_name};
 use thumbs::{Thumb, Thumbs};
 
@@ -45,12 +47,15 @@ const STANDS: f64 = 2.5;
 const PAST_ROW: f32 = 40.0;
 const TILE: f32 = 150.0;
 const TILE_LABEL: f32 = 24.0;
+const SELECTED_TILE_EDGE: f32 = 4.0;
 const TILE_RADIUS: f32 = theme::shape::MEDIUM;
 const GRID_TILE: f32 = 60.0;
 const DAY: i64 = 86_400;
 /// Room for a recorded session's five actions and some of its path on one line
 /// (pinned by `window::search::ui_tests::every_action_fits_whatever_the_width`).
 const ACTIONS_BESIDE_PATH: f32 = 720.0;
+/// Opening more files than this at once asks first.
+const OPENS_WITHOUT_ASKING: usize = 10;
 const MENU_WIDTH: f32 = 180.0;
 const MENU_MIN: f32 = 140.0;
 const MENU_ICON: f32 = 16.0 + 6.0;
@@ -196,7 +201,12 @@ pub struct SearchWindow {
     all_past: bool,
     error: Option<String>,
     filters: Filters,
-    selected: Option<String>,
+    selection: Selection,
+    /// The paths shown, in the order they are drawn.
+    order: Vec<String>,
+    /// Files to open once that is confirmed.
+    to_open: Option<Vec<Found>>,
+    focus_lead: bool,
     notice: Option<(widgets::Tone, String)>,
     link: Link,
     thumbs: Thumbs,
@@ -236,7 +246,10 @@ impl SearchWindow {
             all_past: false,
             error: None,
             filters: Filters::default(),
-            selected: None,
+            selection: Selection::default(),
+            order: Vec::new(),
+            to_open: None,
+            focus_lead: false,
             notice: None,
             link: Link::start(source),
             thumbs: Thumbs::default(),
@@ -276,7 +289,7 @@ impl SearchWindow {
         self.fill(String::new());
         self.typed_at = None;
         self.typed_filters.clear();
-        self.selected = None;
+        self.selection.clear();
         self.asked += 1;
         self.searching = true;
         self.link.send(Ask::Similar(self.asked, path.clone()));
@@ -314,7 +327,7 @@ impl SearchWindow {
         self.results.clear();
         self.typed_filters.clear();
         self.error = None;
-        self.selected = None;
+        self.selection.clear();
     }
 
     /// Puts `query` in the box as if it had been typed, to type on from.
@@ -385,21 +398,52 @@ impl SearchWindow {
         });
     }
 
-    fn act(&mut self, act: Act, f: &Found) {
+    /// Opens or copies `files`. The other actions are for one file.
+    fn act(&mut self, act: Act, files: &[Found]) {
+        let [f, ..] = files else {
+            return;
+        };
         self.remember();
         self.link.send(match act {
-            Act::Open if f.timed() => Ask::Play(f.path.clone(), f.at),
-            Act::Open => Ask::Open(f.path.clone(), f.at),
+            Act::Open if files.len() > OPENS_WITHOUT_ASKING => {
+                self.to_open = Some(files.to_vec());
+                return;
+            }
+            Act::Open => return self.open(files),
             Act::OpenTranscript => Ask::Open(f.path.clone(), 0),
             Act::OpenFolder => Ask::OpenFolder(f.path.clone()),
-            Act::Copy => Ask::Copy(f.path.clone()),
+            Act::Copy => Ask::Copy(files.iter().map(|f| f.path.clone()).collect()),
             Act::FindSimilar => return self.find_similar(f.path.clone()),
         });
     }
 
-    fn selected(&self) -> Option<&Found> {
-        let path = self.selected.as_ref()?;
-        self.results.iter().find(|f| &f.path == path)
+    fn open(&self, files: &[Found]) {
+        for f in files {
+            self.link.send(if f.timed() {
+                Ask::Play(f.path.clone(), f.at)
+            } else {
+                Ask::Open(f.path.clone(), f.at)
+            });
+        }
+    }
+
+    /// The selected files, in the order they are drawn.
+    fn chosen(&self) -> Vec<Found> {
+        self.order
+            .iter()
+            .filter(|path| self.selection.has(path))
+            .filter_map(|path| self.results.iter().find(|f| &f.path == path))
+            .cloned()
+            .collect()
+    }
+
+    /// The selected files if `f` is one of them, otherwise `f`.
+    fn chosen_with(&self, f: &Found) -> Vec<Found> {
+        if self.selection.has(&f.path) {
+            self.chosen()
+        } else {
+            vec![f.clone()]
+        }
     }
 
     fn shown(&self) -> Vec<Found> {
@@ -409,6 +453,16 @@ impl SearchWindow {
             .filter(|f| self.filters.keeps(f, now))
             .cloned()
             .collect()
+    }
+
+    fn follow_what_is_shown(&mut self, shown: &[Found]) {
+        let mut drawn: Vec<&Found> = shown.iter().collect();
+        drawn.sort_by_key(|f| {
+            let grid = GRIDS.iter().position(|(_, kinds)| kinds.contains(&f.kind));
+            grid.unwrap_or(GRIDS.len())
+        });
+        self.order = drawn.into_iter().map(|f| f.path.clone()).collect();
+        self.selection.keep_shown(&self.order);
     }
 
     fn take_answers(&mut self) {
@@ -435,9 +489,6 @@ impl SearchWindow {
                     self.only_kind = answer.only_kind;
                     self.error = None;
                     self.drop_a_type_filter_these_results_lack();
-                    if self.selected().is_none() {
-                        self.selected = None;
-                    }
                 }
                 Err(e) => {
                     self.results.clear();
@@ -473,14 +524,19 @@ impl SearchWindow {
         ctx.accesskit_node_builder(egui::accesskit_root_id(), |node| node.set_label(TITLE));
         self.search_once_typing_pauses(ctx);
         self.remember_once_it_stands(ctx);
-        self.shortcuts(ctx);
+        if self.to_open.is_none() {
+            self.shortcuts(ctx);
+        }
 
         let p = theme::palette(ctx);
         let header = theme::header(ctx, self.kde_header.as_ref(), focused);
-        let shown = self.shown();
         self.header(root, p, header);
-        if let Some(f) = self.selected().cloned() {
-            self.actions(root, p, &f);
+        let shown = self.shown();
+        self.follow_what_is_shown(&shown);
+        match self.chosen().as_slice() {
+            [] => {}
+            [f] => self.actions(root, p, f),
+            files => self.actions_on_several(root, p, files),
         }
         let inset = widgets::content_inset(ctx.content_rect().width()) as i8;
         egui::CentralPanel::default()
@@ -496,6 +552,52 @@ impl SearchWindow {
                     self.results(ui, &shown);
                 });
             });
+        self.confirm_opening(ctx);
+        self.focus_the_lead_once_uncovered(ctx);
+    }
+
+    fn confirm_opening(&mut self, ctx: &egui::Context) {
+        let Some(files) = self.to_open.take() else {
+            return;
+        };
+        let title = format!("Open {} files?", files.len());
+        let dialog = widgets::Dialog::new(&title);
+        let shown = dialog.show(ctx, |ui| {
+            widgets::dialog_actions(ui, |ui| {
+                let open = ui.add(Button::primary(format!("Open {}", files.len())));
+                let cancel = ui.add(Button::ghost("Cancel"));
+                if !open.has_focus() && !cancel.has_focus() {
+                    open.request_focus();
+                }
+                (open.clicked(), cancel.clicked())
+            })
+        });
+        let (open, cancel) = shown.inner;
+        if open {
+            self.open(&files);
+        }
+        if !(open || cancel || shown.closed) {
+            self.to_open = Some(files);
+        } else {
+            self.focus_lead = true;
+        }
+    }
+
+    /// Gives the focus back to the results after a dialog. egui refuses it to
+    /// anything behind one until the frame after its last
+    /// (pinned by `window::search::ui_tests::eleven_files_open_once_confirmed`).
+    fn focus_the_lead_once_uncovered(&mut self, ctx: &egui::Context) {
+        if !self.focus_lead {
+            return;
+        }
+        if ctx.memory(|m| m.top_modal_layer().is_some()) {
+            ctx.request_repaint();
+            return;
+        }
+        self.focus_lead = false;
+        if let Some(lead) = self.selection.lead() {
+            ctx.memory_mut(|m| m.request_focus(result_id(lead)));
+        }
     }
 
     fn catch_up_on_focus(&mut self, ctx: &egui::Context) {
@@ -529,8 +631,8 @@ impl SearchWindow {
     }
 
     /// Ctrl+F or Ctrl+L goes back to the search field. Ctrl+D saves the search. Ctrl+C copies the
-    /// selected file while it, or nothing, has focus: not from the field
-    /// (pinned by `window::search::ui_tests::the_keyboard_reaches_the_results_and_opens_one`).
+    /// selected files and Ctrl+A selects every result, but in the search field both are for its text
+    /// (pinned by `window::search::ui_tests::ctrl_a_selects_the_results_only_outside_the_search_field`).
     fn shortcuts(&mut self, ctx: &egui::Context) {
         let (find, close, copy) = ctx.input_mut(|i| {
             let ctrl = i.modifiers.command && !i.modifiers.shift && !i.modifiers.alt;
@@ -553,13 +655,16 @@ impl SearchWindow {
         {
             self.save_or_unsave();
         }
-        if copy
-            && let Some(f) = self.selected().cloned()
-            && ctx
-                .memory(|m| m.focused())
-                .is_none_or(|id| id == result_id(&f))
-        {
-            self.act(Act::Copy, &f);
+        let focused = ctx.memory(|m| m.focused());
+        let in_the_results =
+            focused.is_none_or(|id| self.order.iter().any(|path| id == result_id(path)));
+        if in_the_results {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A)) {
+                self.selection.all(&self.order);
+            }
+            if copy {
+                self.act(Act::Copy, &self.chosen());
+            }
         }
     }
 
@@ -646,100 +751,113 @@ impl SearchWindow {
     }
 
     fn actions(&mut self, root: &mut egui::Ui, p: &theme::Palette, f: &Found) {
-        let inset = widgets::content_inset(root.ctx().content_rect().width()).min(20.0) as i8;
         let mut chosen = None;
-        egui::Panel::bottom("actions")
-            .show_separator_line(false)
-            .frame(
-                egui::Frame::NONE
-                    .fill(p.surface)
-                    .stroke(egui::Stroke::new(1.0_f32, p.rule))
-                    .inner_margin(egui::Margin::symmetric(inset, 10)),
-            )
-            .show(root, |ui| {
-                let open = if f.timed() {
-                    format!("Play at {}", f.place())
-                } else if f.place().is_empty() {
-                    "Open".to_owned()
-                } else {
-                    format!("Open at {}", f.place())
-                };
-                let has_transcript = f.timed() && format_of(&f.path).is_none();
-                let wide = ui.available_width() >= ACTIONS_BESIDE_PATH;
-                let draw_path = |ui: &mut egui::Ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(tilde(Path::new(&f.path)))
-                                .monospace()
-                                .color(p.muted),
-                        )
-                        .truncate(),
+        action_bar(root, p).show(root, |ui| {
+            let open = if f.timed() {
+                format!("Play at {}", f.place())
+            } else if f.place().is_empty() {
+                "Open".to_owned()
+            } else {
+                format!("Open at {}", f.place())
+            };
+            let has_transcript = f.timed() && format_of(&f.path).is_none();
+            let wide = ui.available_width() >= ACTIONS_BESIDE_PATH;
+            let draw_path = |ui: &mut egui::Ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(tilde(Path::new(&f.path)))
+                            .monospace()
+                            .color(p.muted),
                     )
-                    .on_hover_text(&f.path);
-                };
-                let named = |r| a11y::for_what(r, f.name());
-                let draw_open = |ui: &mut egui::Ui, chosen: &mut Option<Act>| {
-                    if named(ui.add(Button::primary(open.clone())))
-                        .on_hover_text("Enter")
-                        .clicked()
-                    {
-                        *chosen = Some(Act::Open);
-                    }
-                };
-                let draw_transcript = |ui: &mut egui::Ui, chosen: &mut Option<Act>| {
-                    if has_transcript && named(ui.add(Button::tonal("Open transcript"))).clicked() {
-                        *chosen = Some(Act::OpenTranscript);
-                    }
-                };
-                let draw_folder = |ui: &mut egui::Ui, chosen: &mut Option<Act>| {
-                    if named(ui.add(Button::secondary("Open folder"))).clicked() {
-                        *chosen = Some(Act::OpenFolder);
-                    }
-                };
-                let draw_copy = |ui: &mut egui::Ui, chosen: &mut Option<Act>| {
-                    if named(ui.add(Button::secondary("Copy file")))
-                        .on_hover_text("Ctrl+C")
-                        .clicked()
-                    {
-                        *chosen = Some(Act::Copy);
-                    }
-                };
-                let draw_similar = |ui: &mut egui::Ui, chosen: &mut Option<Act>| {
-                    if has_similar(f) && named(ui.add(Button::secondary("Find similar"))).clicked()
-                    {
-                        *chosen = Some(Act::FindSimilar);
-                    }
-                };
-                if wide {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 12.0;
-                        tile(ui, f, 20.0);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            draw_open(ui, &mut chosen);
-                            draw_transcript(ui, &mut chosen);
-                            draw_folder(ui, &mut chosen);
-                            draw_copy(ui, &mut chosen);
-                            draw_similar(ui, &mut chosen);
-                            ui.with_layout(Layout::left_to_right(Align::Center), draw_path);
-                        });
-                    });
-                } else {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 10.0;
-                        tile(ui, f, 20.0);
-                        draw_path(ui);
-                    });
-                    ui.horizontal_wrapped(|ui| {
+                    .truncate(),
+                )
+                .on_hover_text(&f.path);
+            };
+            let named = |r| a11y::for_what(r, f.name());
+            let draw_open = |ui: &mut egui::Ui, chosen: &mut Option<Act>| {
+                if named(ui.add(Button::primary(open.clone())))
+                    .on_hover_text("Enter")
+                    .clicked()
+                {
+                    *chosen = Some(Act::Open);
+                }
+            };
+            let draw_transcript = |ui: &mut egui::Ui, chosen: &mut Option<Act>| {
+                if has_transcript && named(ui.add(Button::tonal("Open transcript"))).clicked() {
+                    *chosen = Some(Act::OpenTranscript);
+                }
+            };
+            let draw_folder = |ui: &mut egui::Ui, chosen: &mut Option<Act>| {
+                if named(ui.add(Button::secondary("Open folder"))).clicked() {
+                    *chosen = Some(Act::OpenFolder);
+                }
+            };
+            let draw_copy = |ui: &mut egui::Ui, chosen: &mut Option<Act>| {
+                if named(ui.add(Button::secondary("Copy file")))
+                    .on_hover_text("Ctrl+C")
+                    .clicked()
+                {
+                    *chosen = Some(Act::Copy);
+                }
+            };
+            let draw_similar = |ui: &mut egui::Ui, chosen: &mut Option<Act>| {
+                if has_similar(f) && named(ui.add(Button::secondary("Find similar"))).clicked() {
+                    *chosen = Some(Act::FindSimilar);
+                }
+            };
+            if wide {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    tile(ui, f, 20.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         draw_open(ui, &mut chosen);
                         draw_transcript(ui, &mut chosen);
                         draw_folder(ui, &mut chosen);
                         draw_copy(ui, &mut chosen);
                         draw_similar(ui, &mut chosen);
+                        ui.with_layout(Layout::left_to_right(Align::Center), draw_path);
                     });
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    tile(ui, f, 20.0);
+                    draw_path(ui);
+                });
+                ui.horizontal_wrapped(|ui| {
+                    draw_open(ui, &mut chosen);
+                    draw_transcript(ui, &mut chosen);
+                    draw_folder(ui, &mut chosen);
+                    draw_copy(ui, &mut chosen);
+                    draw_similar(ui, &mut chosen);
+                });
+            }
+        });
+        if let Some(act) = chosen {
+            self.act(act, std::slice::from_ref(f));
+        }
+    }
+
+    fn actions_on_several(&mut self, root: &mut egui::Ui, p: &theme::Palette, files: &[Found]) {
+        let mut chosen = None;
+        let n = files.len();
+        action_bar(root, p).show(root, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                let count = ui.label(RichText::new(format!("{n} files selected")).color(p.muted));
+                a11y::live(&count);
+                let open = ui.add(Button::primary(format!("Open {n} files")));
+                if open.on_hover_text("Enter").clicked() {
+                    chosen = Some(Act::Open);
+                }
+                let copy = ui.add(Button::secondary(format!("Copy {n} files")));
+                if copy.on_hover_text("Ctrl+C").clicked() {
+                    chosen = Some(Act::Copy);
                 }
             });
+        });
         if let Some(act) = chosen {
-            self.act(act, f);
+            self.act(act, files);
         }
     }
 
@@ -1137,14 +1255,14 @@ impl SearchWindow {
 
     fn grid(&mut self, ui: &mut egui::Ui, title: &str, images: &[&Found], first: &mut bool) {
         ui.horizontal_wrapped(|ui| {
-            a11y::list_box(ui, title);
+            result_list(ui, title);
             ui.spacing_mut().item_spacing = egui::vec2(12.0, 12.0);
             let columns = ((ui.available_width() + 12.0) / (TILE + 12.0)).max(1.0) as usize;
             let mut to = None;
             for (i, f) in images.iter().enumerate() {
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(TILE, TILE + TILE_LABEL), Sense::hover());
-                let response = ui.interact(rect, result_id(f), Sense::click());
+                let response = ui.interact(rect, result_id(&f.path), Sense::click());
                 if ui.is_rect_visible(rect) {
                     self.tile(ui, rect, &response, f);
                 }
@@ -1157,9 +1275,12 @@ impl SearchWindow {
 
     fn tile(&mut self, ui: &egui::Ui, rect: egui::Rect, response: &egui::Response, f: &Found) {
         let p = theme::palette(ui.ctx());
-        let selected = self.selected.as_deref() == Some(f.path.as_str());
+        let selected = self.selection.has(&f.path);
         let picture = egui::Rect::from_min_size(rect.min, egui::vec2(TILE, TILE));
         let painter = ui.painter();
+        if selected {
+            painter.rect_filled(rect.expand(SELECTED_TILE_EDGE), TILE_RADIUS, p.tint);
+        }
         painter.rect_filled(picture, TILE_RADIUS, p.field);
         match self.thumbs.get(ui.ctx(), &f.path) {
             Thumb::Ready(texture) => {
@@ -1196,8 +1317,15 @@ impl SearchWindow {
             galley,
             p.text,
         );
-        if selected || response.has_focus() {
+        if selected {
             widgets::paint_ring(ui, picture, TILE_RADIUS);
+        } else if response.has_focus() {
+            painter.rect_stroke(
+                picture,
+                TILE_RADIUS,
+                egui::Stroke::new(2.0_f32, p.muted),
+                egui::StrokeKind::Inside,
+            );
         } else if response.hovered() {
             painter.rect_stroke(
                 picture,
@@ -1211,7 +1339,7 @@ impl SearchWindow {
     fn list(&mut self, ui: &mut egui::Ui, texts: &[&Found], first: &mut bool) {
         let p = theme::palette(ui.ctx());
         ui.vertical(|ui| {
-            a11y::list_box(ui, "Text and documents");
+            result_list(ui, "Text and documents");
             ui.set_max_width(ui.available_width().min(760.0));
             ui.spacing_mut().item_spacing.y = 0.0;
             let mut to = None;
@@ -1235,7 +1363,7 @@ impl SearchWindow {
 
     fn row(&mut self, ui: &mut egui::Ui, f: &Found) -> egui::Response {
         let p = theme::palette(ui.ctx());
-        let selected = self.selected.as_deref() == Some(f.path.as_str());
+        let selected = self.selection.has(&f.path);
         let width = ui.available_width();
         let bg = ui.painter().add(egui::Shape::Noop);
         let inner = egui::Frame::NONE
@@ -1283,26 +1411,30 @@ impl SearchWindow {
                 });
             });
         let rect = inner.response.rect;
-        let response = ui.interact(rect, result_id(f), Sense::click());
+        let response = ui.interact(rect, result_id(&f.path), Sense::click());
         widgets::paint_list_row(ui, bg, rect, &response, selected);
         a11y::decorative(ui, inner.response.id);
         response
     }
 
-    /// Focus and select `f`, which an arrow key moved to; egui's own arrow-key move is dropped
+    /// Focus and select `f`, which an arrow key moved to, or select up to it with Shift; egui's own arrow-key move is dropped
     /// because it goes to the nearest widget, often the wrong one in a wrapped grid.
     fn move_to(&mut self, ui: &egui::Ui, f: Option<&Found>) {
         if let Some(f) = f {
             ui.memory_mut(|m| {
-                m.request_focus(result_id(f));
+                m.request_focus(result_id(&f.path));
                 m.move_focus(egui::FocusDirection::None);
             });
-            self.selected = Some(f.path.clone());
+            if ui.input(|i| i.modifiers.shift) {
+                self.selection.extend_to(&f.path, &self.order);
+            } else {
+                self.selection.only(&f.path);
+            }
         }
     }
 
     fn respond(&mut self, ui: &egui::Ui, response: &egui::Response, f: &Found, first: &mut bool) {
-        let selected = self.selected.as_deref() == Some(f.path.as_str());
+        let selected = self.selection.has(&f.path);
         let mut name = f.name().to_owned();
         let place = f.place();
         if !place.is_empty() {
@@ -1314,19 +1446,31 @@ impl SearchWindow {
         }
         a11y::list_box_option(response, &name, selected);
         hover_preview(response, f, (self.now)());
+        let enter = response.has_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         if std::mem::take(first) {
             response.request_focus();
-            self.selected = Some(f.path.clone());
+            self.selection.only(&f.path);
+        } else if response.clicked() && !enter {
+            response.request_focus();
+            self.click(f, ui.input(|i| i.modifiers));
+        } else if response.gained_focus()
+            && !self.selection.several()
+            && self.selection.lead() != Some(&f.path)
+        {
+            self.selection.only(&f.path);
         }
-        if response.gained_focus() || response.clicked() {
-            self.selected = Some(f.path.clone());
-        }
-        let enter = response.has_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-        if response.double_clicked() || enter {
-            self.act(Act::Open, f);
+        let double_click = response.double_clicked() && ui.input(|i| i.modifiers.is_none());
+        if double_click || enter {
+            self.act(Act::Open, &self.chosen_with(f));
         }
         response.context_menu(|ui| {
-            self.selected = Some(f.path.clone());
+            if !self.selection.has(&f.path) {
+                self.selection.only(&f.path);
+            }
+            if self.selection.several() {
+                self.menu_for_several(ui);
+                return;
+            }
             for (text, icon, act) in [
                 ("Open", Icon::File, Act::Open),
                 ("Open folder", Icon::Folder, Act::OpenFolder),
@@ -1337,11 +1481,53 @@ impl SearchWindow {
                     continue;
                 }
                 if ui.add(MenuItem::new(text).icon(icon)).clicked() {
-                    self.act(act, f);
+                    self.act(act, std::slice::from_ref(f));
                 }
             }
         });
     }
+
+    fn menu_for_several(&mut self, ui: &mut egui::Ui) {
+        let files = self.chosen();
+        let n = files.len();
+        for (text, icon, act) in [
+            (format!("Open {n} files"), Icon::File, Act::Open),
+            (format!("Copy {n} files"), Icon::Copy, Act::Copy),
+        ] {
+            if ui.add(MenuItem::new(&text).icon(icon)).clicked() {
+                self.act(act, &files);
+            }
+        }
+    }
+
+    /// Ctrl adds `f` to the selection or takes it out, and Shift selects up to it.
+    fn click(&mut self, f: &Found, modifiers: Modifiers) {
+        if modifiers.shift {
+            self.selection.extend_to(&f.path, &self.order);
+        } else if modifiers.command {
+            self.selection.toggle(&f.path);
+        } else {
+            self.selection.only(&f.path);
+        }
+    }
+}
+
+fn action_bar(root: &egui::Ui, p: &theme::Palette) -> egui::Panel {
+    let inset = widgets::content_inset(root.ctx().content_rect().width()).min(20.0) as i8;
+    egui::Panel::bottom("actions")
+        .show_separator_line(false)
+        .frame(
+            egui::Frame::NONE
+                .fill(p.surface)
+                .stroke(egui::Stroke::new(1.0_f32, p.rule))
+                .inner_margin(egui::Margin::symmetric(inset, 10)),
+        )
+}
+
+fn result_list(ui: &egui::Ui, name: &str) {
+    a11y::list_box(ui, name);
+    ui.ctx()
+        .accesskit_node_builder(ui.unique_id(), |node| node.set_multiselectable());
 }
 
 /// In-context hover card for a search result: full filename, path, match
@@ -1446,7 +1632,12 @@ fn arrows(
     if !response.has_focus() {
         return None;
     }
-    let key = |k| ui.input(|input| input.key_pressed(k) && input.modifiers.is_none());
+    let key = |k| {
+        ui.input(|input| {
+            let m = input.modifiers;
+            input.key_pressed(k) && (m.is_none() || m.shift_only())
+        })
+    };
     let to = if key(Key::ArrowDown) {
         i.checked_add(down)
     } else if key(Key::ArrowUp) {
@@ -1463,8 +1654,8 @@ fn arrows(
 
 /// A result's own id: one from its place in the layout changes when the action bar appears, which
 /// would drop its focus.
-fn result_id(f: &Found) -> egui::Id {
-    egui::Id::unique(("vinosearch-result", &f.path))
+fn result_id(path: &str) -> egui::Id {
+    egui::Id::unique(("vinosearch-result", path))
 }
 
 fn put_caret_at_the_end(ui: &egui::Ui, field: egui::Id, text: &str) {

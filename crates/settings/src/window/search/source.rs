@@ -139,8 +139,8 @@ pub trait Source: Send + 'static {
     /// Play `path`, or the recording a session was made from, at `second`.
     fn play(&mut self, path: &str, second: u32) -> Result<(), String>;
     fn open_folder(&mut self, path: &str) -> Result<(), String>;
-    /// Put `path` on the clipboard as a file.
-    fn copy(&mut self, path: &str) -> Result<(), String>;
+    /// Put `paths` on the clipboard as files.
+    fn copy(&mut self, paths: &[String]) -> Result<(), String>;
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -152,7 +152,7 @@ pub enum Ask {
     Open(String, u32),
     Play(String, u32),
     OpenFolder(String),
-    Copy(String),
+    Copy(Vec<String>),
     /// List the past searches again, as each of the next four does after.
     Past,
     Remember(String, String),
@@ -269,9 +269,12 @@ fn run(source: &mut impl Source, out: &Mutex<Answers>, ask: Ask) {
         Ask::Open(path, at) => (source.open(&path, at), None),
         Ask::Play(path, second) => (source.play(&path, second), None),
         Ask::OpenFolder(path) => (source.open_folder(&path), None),
-        Ask::Copy(path) => {
-            let done = format!("Copied {}", file_name(&path));
-            (source.copy(&path), Some(done))
+        Ask::Copy(paths) => {
+            let done = match paths.as_slice() {
+                [path] => format!("Copied {}", file_name(path)),
+                _ => format!("Copied {} files", paths.len()),
+            };
+            (source.copy(&paths), Some(done))
         }
         Ask::Past => (Ok(()), None),
         Ask::Remember(query, filters) => {
@@ -464,13 +467,13 @@ impl Source for Runner {
         done.map_err(|e| self.explain(e))
     }
 
-    /// As a `text/uri-list`, which file managers paste as the file. egui's
+    /// As a `text/uri-list`, which file managers paste as the files. egui's
     /// clipboard only takes text, so through wl-copy: the window is Wayland
     /// only. The Flatpak has no wl-copy of its own, so there the host's.
-    fn copy(&mut self, path: &str) -> Result<(), String> {
-        let uri = format!("{}\r\n", super::thumbs::file_uri(Path::new(path)));
+    fn copy(&mut self, paths: &[String]) -> Result<(), String> {
+        let uris = uri_list(paths);
         let sandboxed = vinosearch_shared::sandbox::flatpak_id().is_some();
-        let argv = copy_argv(sandboxed, &uri);
+        let argv = copy_argv(sandboxed, &uris);
         let status = std::process::Command::new(argv[0])
             .args(&argv[1..])
             .status()
@@ -488,19 +491,30 @@ impl Source for Runner {
     }
 }
 
-/// The command that puts `uri` on the clipboard as a file.
-fn copy_argv(sandboxed: bool, uri: &str) -> Vec<&str> {
+fn uri_list(paths: &[String]) -> String {
+    let uri = |path| format!("{}\r\n", super::thumbs::file_uri(Path::new(path)));
+    paths.iter().map(uri).collect()
+}
+
+/// The command that puts `uris`, a `text/uri-list`, on the clipboard.
+fn copy_argv(sandboxed: bool, uris: &str) -> Vec<&str> {
     let host: &[&str] = if sandboxed {
         &["flatpak-spawn", "--host"]
     } else {
         &[]
     };
-    [host, &["wl-copy", "--type", "text/uri-list", uri]].concat()
+    [host, &["wl-copy", "--type", "text/uri-list", uris]].concat()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_copied_file_ends_its_own_line_of_the_list() {
+        let paths = ["/a/b c.txt".to_owned(), "/d.png".to_owned()];
+        assert_eq!(uri_list(&paths), "file:///a/b%20c.txt\r\nfile:///d.png\r\n");
+    }
 
     #[test]
     fn a_file_is_copied_by_wl_copy_the_hosts_from_the_flatpak() {

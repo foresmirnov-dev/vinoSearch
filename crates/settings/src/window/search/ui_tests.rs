@@ -129,8 +129,8 @@ impl Source for Fake {
         Ok(())
     }
 
-    fn copy(&mut self, path: &str) -> Result<(), String> {
-        self.asked.lock().unwrap().push(Ask::Copy(path.to_owned()));
+    fn copy(&mut self, paths: &[String]) -> Result<(), String> {
+        self.asked.lock().unwrap().push(Ask::Copy(paths.to_vec()));
         Ok(())
     }
 }
@@ -275,6 +275,11 @@ fn options<'h>(h: &'h Harness<'_, SearchWindow>, list: &str) -> Vec<Node<'h>> {
             false
         })
         .collect()
+}
+
+fn selected(h: &Harness<'_, SearchWindow>) -> Vec<String> {
+    let chosen = h.state().chosen();
+    chosen.iter().map(|f| f.name().to_owned()).collect()
 }
 
 fn show_the_action_bar(h: &mut Harness<'_, SearchWindow>) {
@@ -592,7 +597,7 @@ fn a_selected_result_opens_at_its_match_its_folder_or_copies() {
     answered(&mut h);
     options(&h, "Text and documents")[1].click();
     settle(&mut h);
-    assert_eq!(h.state().selected.as_deref(), Some("/srv/notes/budget.pdf"));
+    assert_eq!(selected(&h), ["budget.pdf"]);
     let selected = &options(&h, "Text and documents")[1];
     assert_eq!(selected.accesskit_node().is_selected(), Some(true));
 
@@ -612,7 +617,11 @@ fn a_selected_result_opens_at_its_match_its_folder_or_copies() {
     );
     h.get_by_role_and_label(Role::Button, "Copy file budget.pdf")
         .click();
-    asked(&asked_, &mut h, &Ask::Copy("/srv/notes/budget.pdf".into()));
+    asked(
+        &asked_,
+        &mut h,
+        &Ask::Copy(vec!["/srv/notes/budget.pdf".into()]),
+    );
     until(&mut h, "the copy notice", |w| {
         w.notice.as_ref().map(|(tone, msg)| (*tone, msg.as_str()))
             == Some((widgets::Tone::Info, "Copied budget.pdf"))
@@ -635,14 +644,13 @@ fn the_keyboard_reaches_the_results_and_opens_one() {
     settle(&mut h);
     let first = &options(&h, "Images")[0];
     assert!(first.is_focused());
-    let beach = dir.join("beach.png").display().to_string();
-    assert_eq!(h.state().selected.as_deref(), Some(beach.as_str()));
+    assert_eq!(selected(&h), ["beach.png"]);
     h.key_press(Key::ArrowRight);
     settle(&mut h);
     let dog = dir.join("dog.png").display().to_string();
     assert_eq!(
-        h.state().selected.as_deref(),
-        Some(dog.as_str()),
+        selected(&h),
+        ["dog.png"],
         "the arrows move about the grid, selecting as they go"
     );
     h.key_press(Key::Enter);
@@ -650,14 +658,18 @@ fn the_keyboard_reaches_the_results_and_opens_one() {
     h.key_press(Key::Tab);
     settle(&mut h);
     assert_eq!(
-        h.state().selected.as_deref(),
-        Some("/srv/notes/trip.md"),
+        selected(&h),
+        ["trip.md"],
         "Tab goes on to the list, selecting"
     );
     h.key_press(Key::Enter);
     asked(&asked_, &mut h, &Ask::Open("/srv/notes/trip.md".into(), 12));
     h.event(egui::Event::Copy);
-    asked(&asked_, &mut h, &Ask::Copy("/srv/notes/trip.md".into()));
+    asked(
+        &asked_,
+        &mut h,
+        &Ask::Copy(vec!["/srv/notes/trip.md".into()]),
+    );
     h.key_press_modifiers(Modifiers::COMMAND, Key::F);
     settle(&mut h);
     assert!(
@@ -666,6 +678,179 @@ fn the_keyboard_reaches_the_results_and_opens_one() {
         "Ctrl+F goes back to the query"
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn ctrl_click_adds_a_result_or_takes_it_out_and_shift_click_selects_up_to_one() {
+    let (w, _asked, dir) = window("camping", "several-clicks");
+    let mut h = harness(w, WIDE);
+    answered(&mut h);
+    options(&h, "Images")[1].click();
+    settle(&mut h);
+    options(&h, "Text and documents")[1].click_modifiers(Modifiers::COMMAND);
+    settle(&mut h);
+    assert_eq!(selected(&h), ["dog.png", "budget.pdf"]);
+    options(&h, "Images")[1].click_modifiers(Modifiers::COMMAND);
+    settle(&mut h);
+    assert_eq!(selected(&h), ["budget.pdf"]);
+
+    options(&h, "Images")[0].click_modifiers(Modifiers::SHIFT);
+    settle(&mut h);
+    assert_eq!(
+        selected(&h),
+        ["beach.png", "dog.png"],
+        "from the last one Ctrl+clicked"
+    );
+    options(&h, "Text and documents")[0].click();
+    settle(&mut h);
+    options(&h, "Images")[0].click_modifiers(Modifiers::SHIFT);
+    settle(&mut h);
+    assert_eq!(
+        selected(&h),
+        ["beach.png", "dog.png", "trip.md"],
+        "across the sections, in the order they are drawn"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn shift_and_an_arrow_select_from_a_clicked_result_and_enter_opens_them_all() {
+    let (w, asked_, dir) = window("camping", "several-keys");
+    let mut h = harness(w, WIDE);
+    answered(&mut h);
+    options(&h, "Text and documents")[0].click();
+    settle(&mut h);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowDown);
+    settle(&mut h);
+    assert_eq!(selected(&h), ["trip.md", "budget.pdf"]);
+    h.key_press(Key::Enter);
+    asked(&asked_, &mut h, &Ask::Open("/srv/notes/trip.md".into(), 12));
+    asked(
+        &asked_,
+        &mut h,
+        &Ask::Open("/srv/notes/budget.pdf".into(), 3),
+    );
+    assert_eq!(selected(&h), ["trip.md", "budget.pdf"]);
+    h.key_press(Key::ArrowUp);
+    settle(&mut h);
+    assert_eq!(selected(&h), ["trip.md"], "an arrow alone selects one");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn ctrl_a_selects_the_results_only_outside_the_search_field() {
+    let (w, asked_, dir) = window("camping", "select-all");
+    let mut h = harness(w, WIDE);
+    answered(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    settle(&mut h);
+    assert!(selected(&h).is_empty(), "the field has focus");
+    h.key_press(Key::ArrowDown);
+    settle(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    settle(&mut h);
+    assert_eq!(selected(&h).len(), 4);
+    h.event(egui::Event::Copy);
+    let paths = h.state().order.clone();
+    asked(&asked_, &mut h, &Ask::Copy(paths));
+    until(&mut h, "the copy notice", |w| {
+        w.notice
+            .as_ref()
+            .is_some_and(|(_, m)| m == "Copied 4 files")
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn tab_moves_through_several_selected_results_and_keeps_them() {
+    let (w, _asked, dir) = window("camping", "several-tab");
+    let mut h = harness(w, WIDE);
+    answered(&mut h);
+    options(&h, "Images")[0].click();
+    settle(&mut h);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowRight);
+    settle(&mut h);
+    h.key_press(Key::Tab);
+    settle(&mut h);
+    assert!(options(&h, "Text and documents")[0].is_focused());
+    assert_eq!(selected(&h), ["beach.png", "dog.png"]);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Space);
+    settle(&mut h);
+    assert_eq!(selected(&h), ["beach.png", "dog.png", "trip.md"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_selected_result_a_filter_hides_is_left_out() {
+    let (w, asked_, dir) = window("camping", "several-hidden");
+    let mut h = harness(w, WIDE);
+    answered(&mut h);
+    options(&h, "Images")[0].click();
+    settle(&mut h);
+    options(&h, "Text and documents")[1].click_modifiers(Modifiers::SHIFT);
+    settle(&mut h);
+    assert!(has_button(&h, "Open 4 files"));
+    h.state_mut().filters.images = false;
+    settle(&mut h);
+    press(&mut h, "Copy 2 files");
+    let notes = ["/srv/notes/trip.md", "/srv/notes/budget.pdf"];
+    asked(
+        &asked_,
+        &mut h,
+        &Ask::Copy(notes.map(str::to_owned).to_vec()),
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `n` notes, all selected.
+fn notes_selected(n: usize) -> (Harness<'static, SearchWindow>, Asked) {
+    let asked = Asked::default();
+    let note = |i| found(&format!("/srv/{i:02}.md"), Kind::Text, "", "", 0, 1);
+    let fake = Fake {
+        results: (0..n).map(note).collect(),
+        asked: Arc::clone(&asked),
+        past: Vec::new(),
+    };
+    let mut h = harness(SearchWindow::with("notes", fake), WIDE);
+    answered(&mut h);
+    h.key_press(Key::ArrowDown);
+    settle(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    settle(&mut h);
+    assert_eq!(selected(&h).len(), n);
+    (h, asked)
+}
+
+fn opened(asked: &Asked) -> usize {
+    let asked = asked.lock().unwrap();
+    asked.iter().filter(|a| matches!(a, Ask::Open(..))).count()
+}
+
+#[test]
+fn ten_files_open_without_asking() {
+    let (mut h, asked) = notes_selected(10);
+    h.key_press(Key::Enter);
+    until(&mut h, "opening", |_| opened(&asked) == 10);
+    assert!(!has_button(&h, "Open 10"));
+}
+
+#[test]
+fn eleven_files_open_once_confirmed() {
+    let (mut h, asked) = notes_selected(11);
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    assert!(has_button(&h, "Open 11"));
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    assert!(!has_button(&h, "Open 11"), "Escape closes the question");
+    assert_eq!(opened(&asked), 0);
+    assert_eq!(selected(&h).len(), 11);
+
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    h.key_press(Key::Enter);
+    until(&mut h, "opening", |_| opened(&asked) == 11);
+    assert!(!has_button(&h, "Open 11"));
 }
 
 #[test]
@@ -738,7 +923,7 @@ fn emptying_the_box_goes_back_to_the_examples() {
     }
     settle(&mut h);
     assert_eq!(h.state().query, "");
-    assert!(h.state().results.is_empty() && h.state().selected.is_none());
+    assert!(h.state().results.is_empty() && selected(&h).is_empty());
     h.get_by_role_and_label(Role::Button, "files from this month");
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -882,7 +1067,7 @@ fn every_action_fits_whatever_the_width() {
         let mut h = harness(w, [width, 720.0]);
         answered(&mut h);
         let call = found("/t/call.vwsession", Kind::Session, "", "second", 3700, 1);
-        h.state_mut().selected = Some(call.path.clone());
+        h.state_mut().selection.only(&call.path);
         h.state_mut().results.push(call);
         settle(&mut h);
         for name in [
@@ -909,7 +1094,7 @@ fn audio_and_video_have_no_similar_files_to_find() {
     let mut h = harness(w, WIDE);
     answered(&mut h);
     let clip = found("/srv/clip.mp4", Kind::Media, "", "second", 5, 1);
-    h.state_mut().selected = Some(clip.path.clone());
+    h.state_mut().selection.only(&clip.path);
     h.state_mut().results.push(clip);
     settle(&mut h);
     assert!(has_button(&h, "Copy file clip.mp4"));
