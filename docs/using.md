@@ -157,13 +157,15 @@ vinosearch doctor --json                             # as JSON: {"checks": [...]
       "mtime": 1766870400,
       "copies": []
     }
-  ]
+  ],
+  "names": ["/home/me/Archive/boat-insurance.zip"]
 }
 ```
 
 - `kind`, `unit`, `at` and `mtime` mean what they do in [`Search` over D-Bus](dbus.md#devvinosearchcontrol1). `at` is 0 when there is no position.
 - `score` is `null` when the query is filters alone, since nothing is scored.
 - `copies` lists other indexed files with the same content.
+- `names` lists files found by name alone, best first, when `[formats.names]` is on in the [config file](configuration.md#the-config-file). It is empty for `similar`.
 - Files deleted since they were indexed are left out.
 - No matches is an empty `results` and exit code 0.
 

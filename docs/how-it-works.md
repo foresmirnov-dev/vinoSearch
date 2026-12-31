@@ -57,6 +57,16 @@ Session indexing is disabled by default because transcripts record spoken or pla
 - Sessions open in `vinowhisper-gui` at the matched timestamp or summary. If vinoWhisper is not installed, the matched part is written to a temporary file under `$XDG_RUNTIME_DIR/vinosearch/sessions` and opened as text.
 - Enabling sessions automatically adds `$XDG_DATA_HOME/vinowhisper/transcripts` (taking only `.vwsession` files, ignoring active logs) while also indexing `.vwsession` files under other roots.
 
+### Other files, by name
+
+With `enabled = true` under `[formats.names]`, `vinosearch search` also lists files whose contents aren't indexed, such as `.zip` or `.blend` files and formats that are off. It is off by default, since a format may be off to keep its files out of the index. Turning it off forgets the names.
+
+- The path, size and modified date are stored, about 300 bytes a file, without running a model.
+- A file is listed when its name has every word of the query, each from its start: `inv` finds `invoice.zip`.
+- Hidden files and [excluded folders](#default-exclusions) are left out.
+- Queries with [filters](#filters) and `code:` queries don't list names.
+- KRunner, GNOME Shell and the search window don't show them.
+
 ### Default exclusions
 
 When `exclude` is omitted from `config.toml`, vinoSearch skips package and game trees: `~/snap`, `~/go/pkg`, `~/sdk`, `~/Android/Sdk`, `~/R`, `~/perl5`, and `~/Games`, along with conda environments (`miniconda3`, `anaconda3`, etc.).

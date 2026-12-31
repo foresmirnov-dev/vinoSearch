@@ -188,7 +188,7 @@ fn relevant(root: &Path, path: &Path, ex: &Excludes, types: &FileTypes) -> bool 
             .unwrap_or_default();
         return !index::skipped_dir(&name);
     }
-    !path.exists() || index::wanted(path, types)
+    !path.exists() || index::wanted(path, types) || types.keeps_name(path)
 }
 
 /// Paths an event says are gone: removed, or renamed away ([from, to] for a rename with both
@@ -577,6 +577,17 @@ mod tests {
         let tree = Tree::new("unindexed");
         std::fs::write(tree.root.join("photo.xcf"), b"").unwrap();
         assert!(!tree.relevant("photo.xcf"));
+    }
+
+    #[test]
+    fn a_file_of_an_unindexed_type_is_relevant_while_names_are_kept() {
+        let tree = Tree::new("names");
+        std::fs::write(tree.root.join("photo.xcf"), b"").unwrap();
+        let mut formats = vinosearch_shared::config::Formats::default();
+        formats.names.enabled = Some(true);
+        let types = FileTypes::new(&formats).unwrap();
+        let photo = tree.root.join("photo.xcf");
+        assert!(relevant(&tree.root, &photo, &Excludes::default(), &types));
     }
 
     #[test]

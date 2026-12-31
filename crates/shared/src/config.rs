@@ -242,6 +242,7 @@ pub struct Formats {
     pub code: CodeFormat,
     pub sessions: SessionFormat,
     pub media: MediaFormat,
+    pub names: NameFormat,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -295,6 +296,15 @@ pub struct SessionFormat {
     /// Index vinoWhisper sessions. Off by default: a transcript holds
     /// whatever was said or played, and the index keeps its text
     /// [default: false].
+    pub enabled: Option<bool>,
+}
+
+/// Every other file, by its name: formats that are off, or that aren't read.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NameFormat {
+    /// Find other files by name. Off by default: a format may be off to keep
+    /// its files out of the index, names included [default: false].
     pub enabled: Option<bool>,
 }
 
@@ -394,6 +404,10 @@ impl Formats {
 
     pub fn media_enabled(&self) -> bool {
         self.media.enabled.unwrap_or(false)
+    }
+
+    pub fn names_enabled(&self) -> bool {
+        self.names.enabled.unwrap_or(false)
     }
 
     pub fn media_min_score(&self) -> Result<f32> {
@@ -627,6 +641,12 @@ impl Config {
             "media",
             "max_hours",
             f.media.max_hours.map(shortest_decimal),
+        )?;
+        set(
+            &mut doc,
+            "names",
+            "enabled",
+            f.names.enabled.map(toml_edit::value),
         )?;
         let e = &self.encryption;
         set_table(
@@ -1216,6 +1236,7 @@ mod tests {
         c.formats.sessions.enabled = Some(true);
         c.formats.media.enabled = Some(true);
         c.formats.media.max_minutes = Some(90.0);
+        c.formats.names.enabled = Some(true);
         c.save(&path).unwrap();
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("enabled = true # big download"), "{text}");
@@ -1236,6 +1257,7 @@ mod tests {
             text.contains("[formats.media]\nenabled = true\nmax_minutes = 90"),
             "{text}"
         );
+        assert!(text.contains("[formats.names]\nenabled = true"), "{text}");
         assert_eq!(Config::load(&path).unwrap(), c);
         c.formats = Formats::default();
         c.save(&path).unwrap();

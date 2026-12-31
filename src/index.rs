@@ -12,6 +12,7 @@ pub mod encryption;
 pub mod estimate;
 mod filter;
 pub mod media;
+pub mod names;
 pub(crate) mod ocr_cache;
 pub mod opened;
 pub mod photos;
@@ -185,6 +186,8 @@ pub struct FileTypes {
     sessions_dirs: Vec<PathBuf>,
     media: bool,
     max_media_seconds: Option<f64>,
+    /// Whether files whose contents aren't indexed are found by name.
+    names: bool,
     ignores: SharedIgnores,
 }
 
@@ -208,6 +211,7 @@ impl FileTypes {
             sessions_dirs: sessions_dirs(),
             media: formats.media_enabled() && crate::extract::media::ffmpeg(),
             max_media_seconds: formats.media_max_seconds()?,
+            names: formats.names_enabled(),
             ignores: SharedIgnores::default(),
         })
     }
@@ -260,6 +264,16 @@ impl FileTypes {
             return Some(Kind::Media);
         }
         self.images.contains(&ext).then_some(Kind::Image)
+    }
+
+    /// Whether `path` is found by its name while its contents aren't indexed.
+    /// Hidden files aren't, as hidden folders aren't walked (pinned by
+    /// `index::names::tests::a_hidden_file_is_not_kept`).
+    pub fn keeps_name(&self, path: &Path) -> bool {
+        let hidden = path
+            .file_name()
+            .is_none_or(|n| n.to_string_lossy().starts_with('.'));
+        self.names && !hidden && !self.in_sessions_dir(path)
     }
 
     /// Inside vinoWhisper's folders only sessions are taken: anything else
@@ -458,6 +472,7 @@ pub fn remove(conn: &Connection, path: &Path) -> Result<usize> {
         "DELETE FROM files WHERE path = ?1 OR (path >= ?2 AND path < ?3)",
         params![path.to_string_lossy(), under.from, under.to],
     )?;
+    names::remove(conn, path)?;
     Ok(n)
 }
 
@@ -1513,7 +1528,7 @@ pub fn indexable(entry: &walkdir::DirEntry, types: &FileTypes) -> Option<(Kind, 
 }
 
 /// Paths under `root` the index is behind on: new, changed, gone, excluded or
-/// no longer wanted. Needs no model (pinned by
+/// no longer wanted. Brings the names of the rest up to date. Needs no model (pinned by
 /// `tests::stale_finds_new_changed_and_gone_files`).
 #[cfg(test)]
 pub fn stale(
@@ -1538,6 +1553,7 @@ pub fn stale_with_mtime(
     types: &FileTypes,
 ) -> Result<Vec<(PathBuf, i64)>> {
     let mut known = stamps_under(conn, root)?;
+    let mut names = names::Check::of(conn, root, types)?;
     let mut out = Vec::new();
     for entry in walk(root, ex).filter(|e| e.file_type().is_file()) {
         let path = entry.path();
@@ -1547,6 +1563,9 @@ pub fn stale_with_mtime(
             if was.is_some() {
                 out.push((path.to_path_buf(), i64::MAX));
             }
+            if let Some(names) = &mut names {
+                names.saw(&entry);
+            }
             continue;
         };
         let stamp = stamp_of(&meta);
@@ -1555,6 +1574,9 @@ pub fn stale_with_mtime(
         }
     }
     out.extend(known.into_keys().map(|p| (PathBuf::from(p), i64::MAX)));
+    if let Some(names) = names {
+        names.finish(conn)?;
+    }
     Ok(out)
 }
 
@@ -1608,8 +1630,14 @@ pub fn index<E: Embed>(
     add_root(conn, &root)?;
     let mut stats = Stats::default();
     let mut seen = HashSet::new();
-    for entry in walk(&root, ex) {
-        if !entry.file_type().is_file() || !wanted(entry.path(), types) {
+    let mut names = names::Check::of(conn, &root, types)?;
+    for entry in walk(&root, ex).filter(|e| e.file_type().is_file()) {
+        if let Some(names) = &mut names
+            && indexable(&entry, types).is_none()
+        {
+            names.saw(&entry);
+        }
+        if !wanted(entry.path(), types) {
             continue;
         }
         if let Some(p) = entry.path().to_str() {
@@ -1625,6 +1653,9 @@ pub fn index<E: Embed>(
         }
         stats.add(outcome);
         after(&stats, conn, emb)?;
+    }
+    if let Some(names) = names {
+        names.finish(conn)?;
     }
     stats.removed = remove_unseen_under(conn, &root, &seen)? + purged;
     Ok(stats)
@@ -1700,6 +1731,7 @@ fn forget_root(conn: &Connection, root: &Path) -> Result<usize> {
             n += tx.execute("DELETE FROM files WHERE path = ?1", [p])?;
         }
         tx.commit()?;
+        names::retain_under(conn, root, covered)?;
         n
     };
     if n > 0 {

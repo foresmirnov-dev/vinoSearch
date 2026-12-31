@@ -104,6 +104,7 @@ pub fn open(path: &Path) -> Result<Connection> {
     crate::index::photos::create(&conn)?;
     crate::index::opened::create(&conn)?;
     crate::index::searches::create(&conn)?;
+    crate::index::names::create(&conn)?;
     crate::index::ocr_cache::prune(&conn)?;
     hand_over(&conn)?;
     words_table(&conn)?;

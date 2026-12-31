@@ -638,6 +638,7 @@ fn check_unread(
         work.found_with_mtime(index::stale_with_mtime(conn, path, ex, types)?);
         return Ok(true);
     }
+    index::names::note_changed(conn, path, types)?;
     if index::settled_unread(conn, path, types)?.is_some() {
         st.files_seen += 1;
         return Ok(true);

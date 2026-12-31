@@ -1,4 +1,4 @@
-use super::{FileTypes, Kind, compact, media, remove, tokens, wanted};
+use super::{FileTypes, Kind, compact, media, names, remove, tokens, wanted};
 use crate::config::Excludes;
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -19,7 +19,8 @@ pub fn purge(conn: &Connection, ex: &Excludes) -> Result<usize> {
 }
 
 /// Drop every indexed file `types` no longer takes (images, once turned
-/// off), and hold media to the longest it now allows (`media::fit`).
+/// off), every name once those are off, and hold media to the longest it now
+/// allows (`media::fit`).
 /// Returns files removed.
 pub fn purge_types(conn: &Connection, types: &FileTypes) -> Result<usize> {
     let paths: Vec<String> = conn
@@ -32,12 +33,13 @@ pub fn purge_types(conn: &Connection, types: &FileTypes) -> Result<usize> {
         n += tx.execute("DELETE FROM files WHERE path = ?1", [p])?;
     }
     tx.commit()?;
+    let names = if types.names { 0 } else { names::clear(conn)? };
     let left_out = if types.media {
         media::fit(conn, types.max_media_seconds)?.left_out
     } else {
         0
     };
-    if n + left_out > 0 {
+    if n + left_out + names > 0 {
         compact(conn)?;
     }
     Ok(n)
