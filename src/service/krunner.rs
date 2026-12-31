@@ -383,10 +383,10 @@ const FILE_URL_ESCAPED: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'_')
     .remove(b'~');
 
-/// Whether `id` is an indexed file. Ids come from callers on the session
+/// Whether `id` is a file a search can return. Ids come from callers on the session
 /// bus, so anything this runner could not have returned is refused.
 fn indexed(db: &Db, id: &str, doing: &str) -> bool {
-    match db.lock().and_then(|c| index::is_indexed(&c, id)) {
+    match db.lock().and_then(|c| findable(&c, id)) {
         Ok(true) => true,
         Ok(false) => {
             eprintln!("not {doing} {id}: not an indexed file");
@@ -397,6 +397,36 @@ fn indexed(db: &Db, id: &str, doing: &str) -> bool {
             false
         }
     }
+}
+
+/// Indexed, or found by its name.
+fn findable(conn: &rusqlite::Connection, path: &str) -> Result<bool> {
+    Ok(index::is_indexed(conn, path)? || index::names::has(conn, path)?)
+}
+
+/// The files `query` finds by name, for Control1.Names.
+fn found_by_name(
+    conn: &rusqlite::Connection,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<crate::search::results::Found>> {
+    let query = index::Query::parse_for(conn, query)?;
+    if !query.has_chars(MIN_QUERY_CHARS) {
+        return Ok(Vec::new());
+    }
+    let found = index::names::find(conn, &query, limit)?;
+    Ok(found
+        .into_iter()
+        .map(|n| crate::search::results::Found {
+            path: n.path,
+            kind: results::NAME.to_owned(),
+            score: 0.0,
+            snippet: String::new(),
+            unit: String::new(),
+            at: 0,
+            mtime: n.mtime,
+        })
+        .collect())
 }
 
 /// Opens on a thread of its own: finding the default app runs `xdg-mime`.
@@ -818,8 +848,8 @@ impl Control {
             .map_err(|e| failed(format!("{e:#}")))
     }
 
-    fn is_indexed(&self, path: &str) -> zbus::fdo::Result<()> {
-        match self.db.lock().and_then(|c| index::is_indexed(&c, path)) {
+    fn is_findable(&self, path: &str) -> zbus::fdo::Result<()> {
+        match self.db.lock().and_then(|c| findable(&c, path)) {
             Ok(true) => Ok(()),
             Ok(false) => Err(failed(format!("{path} is not an indexed file"))),
             Err(e) => Err(failed(format!("{e:#}"))),
@@ -1158,6 +1188,17 @@ impl Control {
         )
     }
 
+    /// The files `query` finds by name because their contents aren't indexed, best first, at most
+    /// `limit` (capped at results::MAX). Needs no model.
+    fn names(
+        &self,
+        query: String,
+        limit: u32,
+    ) -> zbus::fdo::Result<Vec<crate::search::results::Found>> {
+        let db = self.db.lock().map_err(failed)?;
+        found_by_name(&db, &query, limit.min(results::MAX) as usize).map_err(failed)
+    }
+
     /// The files most like the indexed one at `path`, best first, at most `limit` (capped at
     /// results::MAX), whatever they score. Needs no model.
     async fn similar(
@@ -1225,7 +1266,7 @@ impl Control {
     /// Open an indexed file at `line`, as KRunner's Run does.
     #[zbus(name = "Open")]
     fn open_file(&self, path: String, line: u32) -> zbus::fdo::Result<()> {
-        self.is_indexed(&path)?;
+        self.is_findable(&path)?;
         let at = index::openable_kind(Path::new(&path))
             .and_then(|kind| At::of(kind, Path::new(&path), i64::from(line)));
         open(&self.db, &self.config, &path, at, false);
@@ -1235,7 +1276,7 @@ impl Control {
     /// Play an indexed audio or video file from `second`, or the recording a session was
     /// transcribed from.
     fn play(&self, path: String, second: u32) -> zbus::fdo::Result<()> {
-        self.is_indexed(&path)?;
+        self.is_findable(&path)?;
         let file = if crate::extract::is_session(Path::new(&path)) {
             session_recording(&self.db, &path)
                 .ok_or_else(|| failed(format!("{path}: its recording is not indexed")))?
@@ -1257,7 +1298,7 @@ impl Control {
     }
 
     fn open_folder(&self, path: String) -> zbus::fdo::Result<()> {
-        self.is_indexed(&path)?;
+        self.is_findable(&path)?;
         open(&self.db, &self.config, &path, None, true);
         Ok(())
     }

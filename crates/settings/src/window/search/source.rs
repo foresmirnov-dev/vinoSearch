@@ -28,6 +28,8 @@ pub enum Kind {
     Session,
     /// An audio or video file, by its sound or picture.
     Media,
+    /// A file whose contents aren't indexed, found by its name.
+    Name,
 }
 
 pub fn file_name(path: &str) -> &str {
@@ -118,6 +120,9 @@ pub trait Source: Send + 'static {
     /// The window is open: a search is likely.
     fn prepare(&mut self);
     fn search(&mut self, query: &str) -> Result<Vec<Found>, String>;
+    /// The files found only by name; none if they can't be had, as from an
+    /// older runner.
+    fn names(&mut self, query: &str) -> Vec<Found>;
     /// The indexed files most like the one at `path`, best first.
     fn similar(&mut self, path: &str) -> Result<Vec<Found>, String>;
     /// The filters typed in `query`; none if they can't be had, as from a
@@ -246,7 +251,11 @@ fn run(source: &mut impl Source, out: &Mutex<Answers>, ask: Ask) {
     );
     let (result, done) = match ask {
         Ask::Search(n, query) => {
-            let answer = source.search(&query).map(|files| Answer {
+            let found = source.search(&query).map(|mut files| {
+                files.extend(source.names(&query));
+                files
+            });
+            let answer = found.map(|files| Answer {
                 only_kind: if files.is_empty() {
                     source.only_kind(&query)
                 } else {
@@ -317,6 +326,7 @@ fn found((path, kind, score, snippet, unit, at, mtime): Row) -> Found {
             results::CODE => Kind::Code,
             results::SESSION => Kind::Session,
             results::MEDIA => Kind::Media,
+            results::NAME => Kind::Name,
             _ => Kind::Image,
         },
         score,
@@ -383,6 +393,11 @@ impl Source for Runner {
         let rows: zbus::Result<Vec<Row>> = self.invoke("Search", &(query, results::MAX));
         let rows = rows.map_err(|e| self.explain(e))?;
         Ok(rows.into_iter().map(found).collect())
+    }
+
+    fn names(&mut self, query: &str) -> Vec<Found> {
+        let rows: zbus::Result<Vec<Row>> = self.invoke("Names", &(query, results::MAX));
+        rows.unwrap_or_default().into_iter().map(found).collect()
     }
 
     fn similar(&mut self, path: &str) -> Result<Vec<Found>, String> {

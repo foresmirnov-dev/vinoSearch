@@ -20,7 +20,7 @@ impl SettingsWindow {
         }
         let s = status.and_then(|status| status.as_ref().ok());
         let [left, right] = widgets::columns(ui, |ui, column| match column {
-            Column::Left => self.text_and_documents(ui, s),
+            Column::Left => self.text_and_documents(ui, s) | self.other_files(ui),
             Column::Right => self.images(ui, s) | self.media(ui, s),
         });
         if left | right {
@@ -108,6 +108,23 @@ impl SettingsWindow {
                     .tone(Tone::Error)
                     .show(ui, |_, _| {});
             }
+        });
+        changed
+    }
+
+    fn other_files(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        widgets::group_label(ui, "Other files");
+        widgets::group(ui, |ui| {
+            Row::new("Find by name")
+                .help("Files that aren't indexed, such as archives and the types turned off here.")
+                .show(ui, |ui, _| {
+                    let mut on = self.config.formats.names_enabled();
+                    if widgets::switch(ui, &mut on, "Find other files by name").changed() {
+                        self.config.formats.names.enabled = on.then_some(true);
+                        changed = true;
+                    }
+                });
         });
         changed
     }

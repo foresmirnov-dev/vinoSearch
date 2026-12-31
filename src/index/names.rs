@@ -4,9 +4,9 @@
 //! answers and its row goes at the next check.
 
 use super::words::{expression, fold_yo};
-use super::{FileTypes, Under, stamp_of};
+use super::{FileTypes, Kind, Query, Under, stamp_of};
 use anyhow::Result;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -156,15 +156,40 @@ pub fn note_changed(conn: &Connection, path: &Path, types: &FileTypes) -> Result
     Ok(tx.commit()?)
 }
 
+/// Whether `path` is a file found by its name.
+pub fn has(conn: &Connection, path: &str) -> Result<bool> {
+    Ok(conn
+        .query_row("SELECT 1 FROM names WHERE path = ?1", [path], |_| Ok(()))
+        .optional()?
+        .is_some())
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Named {
+    pub path: String,
+    /// Unix seconds.
+    pub mtime: i64,
+}
+
+/// The files `query` finds by name: none for one with filters, which names
+/// aren't held to yet, or for code (pinned by
+/// `tests::a_query_with_filters_or_for_code_finds_no_names`).
+pub fn find(conn: &Connection, query: &Query, limit: usize) -> Result<Vec<Named>> {
+    if !query.taken.is_empty() || query.kinds.contains(&Kind::Code) {
+        return Ok(Vec::new());
+    }
+    named(conn, &query.text, limit)
+}
+
 /// Files whose name has every word of `query`, each from its start ("inv"
 /// finds `invoice.zip`), best first: at most `limit`, less those gone.
-pub fn named(conn: &Connection, query: &str, limit: usize) -> Result<Vec<String>> {
+fn named(conn: &Connection, query: &str, limit: usize) -> Result<Vec<Named>> {
     let Some(words) = expression(query) else {
         return Ok(Vec::new());
     };
     let starts: Vec<String> = words.terms.iter().map(|t| format!("{t}*")).collect();
     let mut stmt = conn.prepare(
-        "SELECT n.path FROM name_words w JOIN names n ON n.id = w.rowid
+        "SELECT n.path, n.mtime FROM name_words w JOIN names n ON n.id = w.rowid
          WHERE name_words MATCH ?1
            AND NOT EXISTS (SELECT 1 FROM files f WHERE f.path = n.path)
          ORDER BY w.rank, n.mtime DESC",
@@ -173,9 +198,12 @@ pub fn named(conn: &Connection, query: &str, limit: usize) -> Result<Vec<String>
     let mut found = Vec::new();
     while found.len() < limit {
         let Some(row) = rows.next()? else { break };
-        let path: String = row.get(0)?;
-        if Path::new(&path).exists() {
-            found.push(path);
+        let file = Named {
+            path: row.get(0)?,
+            mtime: row.get(1)?,
+        };
+        if Path::new(&file.path).exists() {
+            found.push(file);
         }
     }
     Ok(found)
@@ -212,7 +240,7 @@ mod tests {
     fn found(dir: &Scratch, db: &Connection, query: &str) -> Vec<String> {
         let home = format!("{}/", dir.join("home").display());
         let paths = named(db, query, 10).unwrap();
-        paths.iter().map(|p| p.replace(&home, "")).collect()
+        paths.iter().map(|n| n.path.replace(&home, "")).collect()
     }
 
     #[test]
@@ -232,10 +260,30 @@ mod tests {
     }
 
     #[test]
+    fn a_query_with_filters_or_for_code_finds_no_names() {
+        let (dir, db) = home();
+        check(&dir, &db, &types(true));
+        let count = |q: &str| find(&db, &Query::parse(q), 5).unwrap().len();
+        assert_eq!(count("lease"), 1);
+        assert_eq!(count("code: lease"), 0);
+        assert_eq!(count("lease over 5 mb"), 0);
+    }
+
+    #[test]
     fn a_file_indexed_by_its_contents_is_not_listed_by_name() {
         let (dir, db) = home();
         check(&dir, &db, &types(true));
         assert!(found(&dir, &db, "notes").is_empty());
+    }
+
+    #[test]
+    fn only_a_file_found_by_name_can_be_opened_as_one() {
+        let (dir, db) = home();
+        check(&dir, &db, &types(true));
+        let kept = |file: &str| has(&db, dir.join("home").join(file).to_str().unwrap()).unwrap();
+        assert!(kept("lease-2024.pdf"));
+        assert!(!kept("notes.md"));
+        assert!(!kept("old"));
     }
 
     #[test]

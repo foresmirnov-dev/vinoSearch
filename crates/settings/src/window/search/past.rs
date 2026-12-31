@@ -3,7 +3,7 @@
 
 use serde_json::{Map, Value, json};
 
-use super::{Filters, Modified};
+use super::{BY_NAME, Filters, Modified};
 
 /// Recent ones listed before "Show more".
 pub const FEW: usize = 5;
@@ -18,6 +18,7 @@ pub struct Past {
 const FOLDER: &str = "folder";
 const MODIFIED: &str = "modified";
 const EXTENSION: &str = "extension";
+const NAMES: &str = "names";
 
 impl Modified {
     fn key(self) -> &'static str {
@@ -32,7 +33,7 @@ impl Modified {
 }
 
 impl Filters {
-    fn kinds(&mut self) -> [(&'static str, &'static str, &mut bool); 6] {
+    fn kinds(&mut self) -> [(&'static str, &'static str, &mut bool); 7] {
         [
             ("images", "Images", &mut self.images),
             ("text", "Text", &mut self.text),
@@ -40,6 +41,7 @@ impl Filters {
             ("code", "Code", &mut self.code),
             ("sessions", "Sessions", &mut self.sessions),
             ("media", "Media", &mut self.media),
+            (NAMES, BY_NAME, &mut self.names),
         ]
     }
 
@@ -50,6 +52,9 @@ impl Filters {
             if !*on {
                 out.insert(key.to_owned(), json!(false));
             }
+        }
+        if !out.is_empty() {
+            out.insert(NAMES.to_owned(), json!(self.names));
         }
         if let Some(folder) = &self.folder {
             out.insert(FOLDER.to_owned(), json!(folder));
@@ -68,6 +73,8 @@ impl Filters {
     }
 
     /// What it doesn't know, as from a newer version, is left at the default.
+    /// Kinds chosen before files were found by name leave those out (pinned by
+    /// `tests::a_choice_of_kinds_from_before_names_leaves_them_out`).
     pub fn from_text(text: &str) -> Self {
         let mut filters = Filters::default();
         let Ok(saved) = serde_json::from_str::<Value>(text) else {
@@ -75,6 +82,9 @@ impl Filters {
         };
         for (key, _, on) in filters.kinds() {
             *on = saved[key].as_bool().unwrap_or(true);
+        }
+        if saved[NAMES].is_null() {
+            filters.names = filters.clone().kinds().iter().all(|(_, _, on)| **on);
         }
         let text = |key: &str| saved[key].as_str().map(str::to_owned);
         filters.folder = text(FOLDER);
@@ -87,12 +97,15 @@ impl Filters {
     }
 
     /// Said beside a past search: "Images, Past week". Empty with none set.
-    pub fn summary(&self) -> String {
+    /// `names_on` is whether files are found by name at all.
+    pub fn summary(&self, names_on: bool) -> String {
         let mut said = Vec::new();
         let mut kinds = self.clone();
         let kinds = kinds.kinds();
         if kinds.iter().any(|(_, _, on)| !**on) {
-            let on = kinds.iter().filter(|(_, _, on)| **on);
+            let on = kinds
+                .iter()
+                .filter(|(key, _, on)| **on && (names_on || *key != NAMES));
             said.extend(on.map(|(_, name, _)| (*name).to_owned()));
         }
         if let Some(folder) = &self.folder {
@@ -129,6 +142,26 @@ mod tests {
     }
 
     #[test]
+    fn a_choice_of_kinds_from_before_names_leaves_them_out() {
+        assert!(!Filters::from_text(r#"{"text":false}"#).names);
+        assert!(Filters::from_text(r#"{"modified":"week"}"#).names);
+    }
+
+    #[test]
+    fn a_summary_names_other_files_only_while_they_are_found() {
+        let filters = Filters {
+            text: false,
+            documents: false,
+            code: false,
+            sessions: false,
+            media: false,
+            ..Filters::default()
+        };
+        assert_eq!(filters.summary(true), "Images, Other files");
+        assert_eq!(filters.summary(false), "Images");
+    }
+
+    #[test]
     fn what_cannot_be_read_filters_nothing() {
         for text in ["", "{", "[]", "3", r#"{"modified":"decade","new":1}"#] {
             assert_eq!(Filters::from_text(text), Filters::default(), "{text}");
@@ -137,17 +170,18 @@ mod tests {
 
     #[test]
     fn a_summary_names_what_is_filtered() {
-        assert_eq!(Filters::default().summary(), "");
+        assert_eq!(Filters::default().summary(true), "");
         let filters = Filters {
             text: false,
             documents: false,
             code: false,
             sessions: false,
             media: false,
+            names: false,
             modified: Modified::Week,
             extension: Some("png".into()),
             ..Filters::default()
         };
-        assert_eq!(filters.summary(), "Images, Past week, PNG");
+        assert_eq!(filters.summary(true), "Images, Past week, PNG");
     }
 }

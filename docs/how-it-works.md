@@ -59,13 +59,13 @@ Session indexing is disabled by default because transcripts record spoken or pla
 
 ### Other files, by name
 
-With `enabled = true` under `[formats.names]`, `vinosearch search` also lists files whose contents aren't indexed, such as `.zip` or `.blend` files and formats that are off. It is off by default, since a format may be off to keep its files out of the index. Turning it off forgets the names.
+With **Find by name** on in **File types**, the search window, `vinosearch menu` and `vinosearch search` also list files whose contents aren't indexed, such as `.zip` or `.blend` files and formats that are off. It is off by default, since a format may be off to keep its files out of the index. Turning it off forgets the names.
 
 - The path, size and modified date are stored, about 300 bytes a file, without running a model.
 - A file is listed when its name has every word of the query, each from its start: `inv` finds `invoice.zip`.
 - Hidden files and [excluded folders](#default-exclusions) are left out.
 - Queries with [filters](#filters) and `code:` queries don't list names.
-- KRunner, GNOME Shell and the search window don't show them.
+- KRunner and GNOME Shell don't show them, since both already search file names.
 
 ### Default exclusions
 

@@ -77,6 +77,8 @@ Select **Show all results** on a KRunner match, or click the vinoSearch icon nex
 
 Press `Enter` or double-click a result to open it. Action buttons at the bottom provide **Open folder**, **Copy file** (requires `wl-copy`) and **Find similar**.
 
+With **Find by name** on in **File types**, files whose contents aren't indexed are listed last, under **Other files**, when their name has every word you typed. See [Other files, by name](how-it-works.md#other-files-by-name).
+
 To open or copy several results at once, select them as in a file manager:
 
 - `Ctrl`+click adds a result or takes it out, and `Shift`+click selects everything up to it.
@@ -173,7 +175,7 @@ vinosearch doctor --json                             # as JSON: {"checks": [...]
 - `kind`, `unit`, `at` and `mtime` mean what they do in [`Search` over D-Bus](dbus.md#devvinosearchcontrol1). `at` is 0 when there is no position.
 - `score` is `null` when the query is filters alone, since nothing is scored.
 - `copies` lists other indexed files with the same content.
-- `names` lists files found by name alone, best first, when `[formats.names]` is on in the [config file](configuration.md#the-config-file). It is empty for `similar`.
+- `names` lists files found by name alone, best first, when **Find by name** is on in **File types**. It is empty for `similar`.
 - Files deleted since they were indexed are left out.
 - No matches is an empty `results` and exit code 0.
 

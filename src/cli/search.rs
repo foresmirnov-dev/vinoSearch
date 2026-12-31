@@ -134,7 +134,8 @@ pub fn search(
         (t1 - t0).as_secs_f64() * 1e3,
         t1.elapsed().as_secs_f64() * 1e3
     );
-    let names = names_for(&conn, &query, n)?;
+    let names = index::names::find(&conn, &query, n)?;
+    let names: Vec<String> = names.into_iter().map(|n| n.path).collect();
     if json {
         print_json(&query.taken, hits, names)?;
         return Ok(true);
@@ -157,20 +158,6 @@ pub fn search(
         println!("name   {path}");
     }
     Ok(true)
-}
-
-/// The files `query` finds by name: none for one with filters, which names
-/// aren't held to yet, or for code (pinned by
-/// `tests::a_query_with_filters_or_for_code_finds_no_names`).
-fn names_for(
-    conn: &rusqlite::Connection,
-    query: &index::Query,
-    limit: usize,
-) -> Result<Vec<String>> {
-    if !query.taken.is_empty() || query.kinds.contains(&Kind::Code) {
-        return Ok(Vec::new());
-    }
-    index::names::named(conn, &query.text, limit)
 }
 
 /// Where in its file a hit is, as the text printed straight after the path:
@@ -284,21 +271,6 @@ mod tests {
     #[test]
     fn a_file_gone_since_it_was_indexed_is_not_in_json() {
         assert!(Match::of(hit(Kind::Text, "/nonexistent/gone.md", 1)).is_none());
-    }
-
-    #[test]
-    fn a_query_with_filters_or_for_code_finds_no_names() {
-        let dir = crate::index::test_support::Scratch::new("cli-names");
-        let db = dir.db();
-        std::fs::write(dir.join("lease.xyz"), "x").unwrap();
-        let mut formats = vinosearch_shared::config::Formats::default();
-        formats.names.enabled = Some(true);
-        let types = index::FileTypes::new(&formats).unwrap();
-        index::names::note_changed(&db, &dir.join("lease.xyz"), &types).unwrap();
-        let found = |q: &str| names_for(&db, &index::Query::parse(q), 5).unwrap().len();
-        assert_eq!(found("lease"), 1);
-        assert_eq!(found("code: lease"), 0);
-        assert_eq!(found("lease over 5 mb"), 0);
     }
 
     #[test]

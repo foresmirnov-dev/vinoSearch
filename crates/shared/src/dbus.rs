@@ -207,6 +207,8 @@ pub mod results {
     pub const SESSION: &str = "session";
     /// An audio or video file, by its sound or picture.
     pub const MEDIA: &str = "media";
+    /// A file whose contents aren't indexed, by its name.
+    pub const NAME: &str = "name";
     pub const MAX: u32 = 100;
 }
 

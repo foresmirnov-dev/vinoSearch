@@ -47,7 +47,7 @@ Because GNOME Shell ignores `~/.local/share` for search providers, `vinosearch i
 
 ## `dev.vinosearch.Control1`
 
-`Status` reads shared worker state, `RecentFiles`, `Filters`, `OnlyKind` and the past-search methods use SQLite directly, and mutating methods enqueue work. `Search` waits for the worker if indexing or loading models. `FileText` and `Similar` run on a thread of their own. Errors return `org.freedesktop.DBus.Error.Failed`.
+`Status` reads shared worker state, `RecentFiles`, `Names`, `Filters`, `OnlyKind` and the past-search methods use SQLite directly, and mutating methods enqueue work. `Search` waits for the worker if indexing or loading models. `FileText` and `Similar` run on a thread of their own. Errors return `org.freedesktop.DBus.Error.Failed`.
 
 | Method | Signature | Description |
 |---|---|---|
@@ -68,6 +68,7 @@ Because GNOME Shell ignores `~/.local/share` for search providers, `vinosearch i
 | `LargestFolders` | `(u limit) → a(st)` | Returns up to `limit` non-overlapping subfolders with the most chunks as `(path, chunks)`. |
 | `RecentFiles` | `(u limit) → a(ssx)` | Returns up to `limit` (max 50) recent text files and documents as `(path, kind, mtime_unix)`. |
 | `Search` | `(s query, u limit) → a(ssdssux)` | Full search (max 100 per kind) returning `(path, kind, score, snippet, unit, at, mtime_unix)`. `kind` is `text`, `document`, `session`, `media`, `image`, or `code`. |
+| `Names` | `(s query, u limit) → a(ssdssux)` | Files whose contents aren't indexed whose name has every word of `query`, best first (max 100), as `Search` returns them with `kind` `name` and `score` 0. Empty while `[formats.names]` is off, for fewer than 3 characters, and for queries with filters or starting `code:`. Needs no model. |
 | `Similar` | `(s path, u limit) → a(ssdssux)` | The indexed files most like the indexed one at `path`, best first (max 100), as `Search` returns them. Nothing is left out for a low score. Needs no model. Fails if `path` has nothing in the index to compare; audio and video never do. |
 | `Filters` | `(s query) → a(ss)` | The words of `query` that are read as [filters](using.md#filters), in order, as `(filter, query_without_it)`. The second is empty when nothing is left. |
 | `OnlyKind` | `(s query) → s` | The one kind of file `query` can find, named as in `Search`: `media` for "videos over 1 gb". Empty if it can find several. Doesn't say whether that kind is turned on. |
@@ -76,9 +77,9 @@ Because GNOME Shell ignores `~/.local/share` for search providers, `vinosearch i
 | `SaveSearch` | `(s query, s filters) → ()` | Saves a search, with these filters if it was saved already. |
 | `UnsaveSearch` | `(s query) → ()` | Makes a saved search a recent one again. |
 | `ForgetSearch` | `(s query) → ()` | Removes a search, saved or not. |
-| `Open` | `(s path, u at) → ()` | Opens an indexed file at position `at` (`0` for start; seconds for media). Fails if not indexed. |
+| `Open` | `(s path, u at) → ()` | Opens an indexed file, or one `Names` finds, at position `at` (`0` for start; seconds for media). Fails for any other. |
 | `Play` | `(s path, u second) → ()` | Plays an indexed media file or a session's indexed recording from `second`. |
-| `OpenFolder` | `(s path) → ()` | Opens the parent directory of an indexed file via `xdg-open`. |
+| `OpenFolder` | `(s path) → ()` | Opens the parent directory of an indexed file, or one `Names` finds, via `xdg-open`. |
 | `FileText` | `(s path) → s` | Returns extracted text of an indexed text file, document, or session transcript (not images or scanned-only PDFs). |
 
 ### `Status` keys

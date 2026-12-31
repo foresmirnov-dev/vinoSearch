@@ -420,6 +420,13 @@ fn code_is_opt_in_and_saved_as_it_is_turned_on() {
 }
 
 #[test]
+fn finding_other_files_by_name_is_opt_in_and_saved_as_it_is_turned_on() {
+    let h = file_types_with_switched_on("search-names", "Find other files by name");
+    let saved = saved_config(&h);
+    assert!(saved.contains("[formats.names]\nenabled = true"), "{saved}");
+}
+
+#[test]
 fn sessions_are_opt_in_with_a_nudge_towards_encryption() {
     let h = file_types_with_switched_on("search-sessions", "Index vinoWhisper sessions");
     assert!(h.state().config.formats.sessions_enabled());
