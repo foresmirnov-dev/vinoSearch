@@ -45,6 +45,10 @@ impl Lookup {
             return Some(found);
         }
         let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
+        // Another thread may have found it while this one waited for the lock.
+        if let Some(found) = self.found.get() {
+            return Some(found);
+        }
         if looked.is_some_and(|at| now.saturating_duration_since(at) < LOOK_AGAIN) {
             return None;
         }
@@ -217,6 +221,22 @@ mod tests {
         sh.args(["-c", "echo ok"]);
         let out = run(sh, &more_than_a_pipe_buffer, Duration::from_secs(10)).unwrap();
         assert_eq!(out, b"ok\n");
+    }
+
+    #[test]
+    fn a_program_found_while_another_thread_waits_is_found_for_both() {
+        let found = Lookup::new();
+        let program = Path::new("/usr/bin/rsvg-convert");
+        std::thread::scope(|threads| {
+            let mut waiting = None;
+            let first = found.get(|| {
+                waiting = Some(threads.spawn(|| found.get(|| None)));
+                std::thread::sleep(Duration::from_millis(100));
+                Some(program.to_path_buf())
+            });
+            assert_eq!(first, Some(program));
+            assert_eq!(waiting.unwrap().join().unwrap(), Some(program));
+        });
     }
 
     #[test]
