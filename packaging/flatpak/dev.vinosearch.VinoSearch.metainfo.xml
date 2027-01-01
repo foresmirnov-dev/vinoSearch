@@ -20,6 +20,18 @@
   <!-- Newest first, one per release: software centres and vinoPilot read
        the installed version from here. release.yml checks the tag has its line. -->
   <releases>
+    <release version="22.0.0" date="2027-01-01">
+      <description>
+        <ul>
+          <li>Find similar files: documents, code and sessions as well as images, from the search window, KRunner and vinosearch similar</li>
+          <li>Jupyter notebooks and SVG images are indexed</li>
+          <li>Find photos by camera, date taken and megapixels</li>
+          <li>Find other files by name, off by default</li>
+          <li>Select several results to open or copy at once</li>
+          <li>Copy the command that installs missing programs, and copy and paste work in the settings window</li>
+        </ul>
+      </description>
+    </release>
     <release version="21.0.0" date="2026-12-30">
       <description>
         <ul>
