@@ -29,7 +29,9 @@ impl Folders {
     pub fn indexed(conn: &Connection) -> Result<Self> {
         let mut paths = Vec::new();
         for root in crate::index::roots(conn)? {
-            paths.extend(directly_in(conn, &root.to_string_lossy())?);
+            for table in ["files", "names"] {
+                paths.extend(directly_in(conn, table, &root.to_string_lossy())?);
+            }
             paths.push(root);
         }
         paths.sort();
@@ -44,16 +46,17 @@ impl Folders {
     }
 }
 
-/// The folders in `root` with an indexed file somewhere in them. Skips from
+/// The folders in `root` with a file of `table` somewhere in them. Skips from
 /// one to the next by the index on `path`, without reading the files in them.
-fn directly_in(conn: &Connection, root: &str) -> Result<Vec<PathBuf>> {
+fn directly_in(conn: &Connection, table: &str, root: &str) -> Result<Vec<PathBuf>> {
     /// The character after `/`, so what sorts after everything in a folder.
     const PAST: char = '0';
     const LOWEST: char = '\u{1}';
     let root = root.trim_end_matches('/');
     let (inside, end) = (format!("{root}/"), format!("{root}{PAST}"));
-    let mut next = conn
-        .prepare("SELECT path FROM files WHERE path >= ?1 AND path < ?2 ORDER BY path LIMIT 1")?;
+    let mut next = conn.prepare(&format!(
+        "SELECT path FROM {table} WHERE path >= ?1 AND path < ?2 ORDER BY path LIMIT 1"
+    ))?;
     let mut found = Vec::new();
     let mut from = inside.clone();
     while let Some(path) = next

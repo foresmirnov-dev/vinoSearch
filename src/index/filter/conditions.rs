@@ -1,6 +1,6 @@
 //! What a filter can ask of a file, and how each is decided.
 
-use crate::config::VIDEO_EXTENSIONS;
+use crate::config::{DEFAULT_IMAGE_EXTENSIONS, VIDEO_EXTENSIONS};
 use crate::extract;
 use crate::index::{Kind, openable_kind};
 use rusqlite::types::Value;
@@ -21,6 +21,30 @@ impl Side {
     }
 }
 
+/// Which end of a period a time is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    Since,
+    Before,
+}
+
+impl End {
+    fn operator(self) -> &'static str {
+        match self {
+            Self::Since => ">=",
+            Self::Before => "<",
+        }
+    }
+}
+
+/// When a photo was taken, or any other file last modified: copying or
+/// syncing a photo can change when it was modified. Of `files f`.
+pub const DATE: &str = "coalesce((SELECT p.taken FROM photos p WHERE p.file_id = f.id), f.mtime)";
+
+fn photo_clause(holds: &str) -> String {
+    format!("EXISTS (SELECT 1 FROM photos p WHERE p.file_id = f.id AND {holds})")
+}
+
 /// Each is decided by `sql` or by `on_path`, never both (pinned by
 /// `index::filter::tests::every_condition_is_decided_once`).
 #[derive(Debug, Clone, PartialEq)]
@@ -34,9 +58,18 @@ pub enum Condition {
     Size(Side, i64),
     /// Seconds of audio or video.
     Length(Side, f64),
-    /// Modified at this Unix time or later.
+    /// Taken at this Unix time or later, for a photo that says when it was;
+    /// else modified.
     Since(i64),
     Before(i64),
+    /// Modified, whatever a photo says.
+    Modified(End, i64),
+    /// Taken, by a photo that says when.
+    Taken(End, i64),
+    /// Taken with a camera of these words in a row, as `photos::camera_words`.
+    Camera(String),
+    /// Width times height.
+    Pixels(Side, i64),
     /// Code with one of these extensions.
     Language(&'static [&'static str]),
     /// Anywhere in one of these folders.
@@ -55,12 +88,44 @@ impl Condition {
         Self::Not(Box::new(self))
     }
 
+    /// The one kind of file this holds for. None for more than one:
+    /// "documents" are text files too.
+    pub fn only_kind(&self) -> Option<Kind> {
+        match self {
+            Self::Type(t) => t.only_kind(),
+            Self::Language(_) => Some(Kind::Code),
+            Self::Length(..) => Some(Kind::Media),
+            Self::Taken(..) | Self::Camera(_) | Self::Pixels(..) => Some(Kind::Image),
+            Self::Screenshot
+            | Self::Named(_)
+            | Self::Size(..)
+            | Self::Since(_)
+            | Self::Before(_)
+            | Self::Modified(..)
+            | Self::In(_)
+            | Self::Not(_) => None,
+        }
+    }
+
     pub fn sql(&self) -> Option<Sql> {
         let (clause, value) = match self {
             Self::Size(side, n) => (format!("f.size {} ?", side.operator()), Value::from(*n)),
             Self::Length(side, s) => (length_clause(*side), Value::from(*s)),
-            Self::Since(t) => ("f.mtime >= ?".to_owned(), Value::from(*t)),
-            Self::Before(t) => ("f.mtime < ?".to_owned(), Value::from(*t)),
+            Self::Since(t) => (format!("{DATE} >= ?"), Value::from(*t)),
+            Self::Before(t) => (format!("{DATE} < ?"), Value::from(*t)),
+            Self::Modified(end, t) => (format!("f.mtime {} ?", end.operator()), Value::from(*t)),
+            Self::Taken(end, t) => (
+                photo_clause(&format!("p.taken {} ?", end.operator())),
+                Value::from(*t),
+            ),
+            Self::Camera(words) => (
+                photo_clause("instr(' ' || p.camera || ' ', ?) > 0"),
+                Value::from(format!(" {words} ")),
+            ),
+            Self::Pixels(side, n) => (
+                photo_clause(&format!("p.width * p.height {} ?", side.operator())),
+                Value::from(*n),
+            ),
             Self::Not(inner) => {
                 let Sql { clause, value } = inner.sql()?;
                 (format!("NOT ({clause})"), value)
@@ -72,9 +137,10 @@ impl Condition {
         Some(Sql { clause, value })
     }
 
-    pub fn on_path(&self, path: &Path) -> Option<bool> {
+    /// `kind` is what `path` is listed as; None for a type never indexed.
+    pub fn on_path(&self, path: &Path, kind: Option<Kind>) -> Option<bool> {
         match self {
-            Self::Type(t) => Some(t.holds(path)),
+            Self::Type(t) => Some(t.holds(path, kind)),
             Self::Screenshot => Some(is_screenshot(path)),
             Self::Named(word) => {
                 let name = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -82,8 +148,15 @@ impl Condition {
             }
             Self::Language(extensions) => Some(extensions.contains(&extension(path).as_str())),
             Self::In(folders) => Some(folders.iter().any(|f| path.starts_with(f))),
-            Self::Not(inner) => inner.on_path(path).map(|holds| !holds),
-            Self::Size(..) | Self::Length(..) | Self::Since(_) | Self::Before(_) => None,
+            Self::Not(inner) => inner.on_path(path, kind).map(|holds| !holds),
+            Self::Size(..)
+            | Self::Length(..)
+            | Self::Since(_)
+            | Self::Before(_)
+            | Self::Modified(..)
+            | Self::Taken(..)
+            | Self::Camera(_)
+            | Self::Pixels(..) => None,
         }
     }
 }
@@ -116,17 +189,26 @@ impl FileType {
         matches!(self, Self::Video | Self::Audio)
     }
 
-    fn holds(self, path: &Path) -> bool {
-        let kind = listed_kind(path);
+    fn only_kind(self) -> Option<Kind> {
+        match self {
+            Self::Pdf | Self::Spreadsheet | Self::Presentation => Some(Kind::Document),
+            Self::Image => Some(Kind::Image),
+            Self::Video | Self::Audio => Some(Kind::Media),
+            Self::Code => Some(Kind::Code),
+            Self::Document => None,
+        }
+    }
+
+    fn holds(self, path: &Path, kind: Option<Kind>) -> bool {
         match self {
             Self::Pdf => extension(path) == "pdf",
-            Self::Image => kind == Kind::Image,
+            Self::Image => kind == Some(Kind::Image),
             Self::Video => is_video(path),
-            Self::Audio => kind == Kind::Media && !is_video(path),
+            Self::Audio => kind == Some(Kind::Media) && !is_video(path),
             Self::Spreadsheet => extract::unit(path) == "row",
             Self::Presentation => extract::unit(path) == "slide",
-            Self::Document => matches!(kind, Kind::Text | Kind::Document),
-            Self::Code => kind == Kind::Code,
+            Self::Document => matches!(kind, Some(Kind::Text | Kind::Document)),
+            Self::Code => kind == Some(Kind::Code),
         }
     }
 }
@@ -144,6 +226,13 @@ fn is_video(path: &Path) -> bool {
 /// setting, so an image is whatever is no other kind.
 pub fn listed_kind(path: &Path) -> Kind {
     openable_kind(path).unwrap_or(Kind::Image)
+}
+
+/// The kind of a file found by its name: None for one of no type indexed, as
+/// `scene.blend`.
+pub fn kind_by_name(path: &Path) -> Option<Kind> {
+    let image = DEFAULT_IMAGE_EXTENSIONS.contains(&extension(path).as_str());
+    openable_kind(path).or(image.then_some(Kind::Image))
 }
 
 /// Going by its name or a folder's, as screenshot tools write them:

@@ -33,7 +33,7 @@ min_score = 0.65            # lower values return more, looser matches
 
 [formats.images]
 enabled = true              # off by default; downloads the vision encoder
-extensions = ["jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "heic", "heif", "avif"]
+extensions = ["jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "heic", "heif", "avif", "svg"]
 min_score = 0.68
 
 [formats.code]
@@ -47,6 +47,9 @@ enabled = true              # off by default; indexes vinoWhisper saved transcri
 enabled = true              # off by default; indexes audio and video by sound and frames (requires ffmpeg)
 min_score = 0.68
 max_minutes = 60            # off by default; skip longer audio and video files
+
+[formats.names]
+enabled = true              # off by default; finds other files by name
 ```
 
 Audio and video indexing requires `ffmpeg`, runs on AC power after other indexing finishes, and downloads the audio and vision encoders.

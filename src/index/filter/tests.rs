@@ -1,6 +1,8 @@
 //! The wording understood, and what it filters.
 
+use super::conditions::End;
 use super::*;
+use std::path::PathBuf;
 
 /// 2026-12-27 12:00 UTC.
 const NOW: i64 = 1_798_372_800;
@@ -12,7 +14,14 @@ fn parse(q: &str) -> Query {
 }
 
 fn parse_at(q: &str, now: i64) -> Query {
-    Query::parse_at(q, now, &Folders::default())
+    Query::parse_at(q, now, &Indexed::default())
+}
+
+fn indexed_folders<const N: usize>(paths: [PathBuf; N]) -> Indexed {
+    Indexed {
+        folders: Folders::new(paths),
+        ..Indexed::default()
+    }
 }
 
 fn pdf() -> Condition {
@@ -169,7 +178,8 @@ fn wording_that_names_no_single_word_excludes_nothing() {
 }
 
 fn holds(condition: &Condition, path: &str) -> bool {
-    condition.on_path(Path::new(path)).unwrap()
+    let path = Path::new(path);
+    condition.on_path(path, Some(listed_kind(path))).unwrap()
 }
 
 #[test]
@@ -226,7 +236,7 @@ fn check_code(q: &str, text: &str, conditions: &[Condition]) {
     let got = Query::parse_at(
         &format!("code: {q}"),
         NOW,
-        &Folders::new(["/h/backend".into(), "/h/rust".into()]),
+        &indexed_folders(["/h/backend".into(), "/h/rust".into()]),
     );
     assert_eq!(got.kinds, [Kind::Code]);
     let mut expected = conditions.to_vec();
@@ -355,6 +365,93 @@ fn last_week_is_the_last_seven_days() {
     );
 }
 
+fn parse_with_cameras(q: &str) -> Query {
+    let indexed = Indexed {
+        cameras: vec!["apple iphone 15 pro".into(), "sony ilce 7m3".into()],
+        ..Indexed::default()
+    };
+    Query::parse_at(q, NOW, &indexed)
+}
+
+fn check_photos(q: &str, text: &str, conditions: &[Condition]) {
+    let got = parse_with_cameras(q);
+    let photos = std::iter::once(Condition::Type(FileType::Image));
+    let conditions: Vec<_> = photos.chain(conditions.iter().cloned()).collect();
+    assert_eq!((got.text.as_str(), got.filter.0), (text, conditions), "{q}");
+}
+
+fn taken_in_june_2024() -> [Condition; 2] {
+    let june = parse("invoices from june 2024").filter.0;
+    let [Condition::Since(from), Condition::Before(to)] = june[..] else {
+        panic!("a month is a range");
+    };
+    [
+        Condition::Taken(End::Since, from),
+        Condition::Taken(End::Before, to),
+    ]
+}
+
+#[test]
+fn photos_go_by_the_camera_and_when_they_were_taken() {
+    let camera = |words: &str| Condition::Camera(words.to_owned());
+    check_photos("photos taken with iphone", "", &[camera("iphone")]);
+    let iphone_15 = [camera("iphone 15")];
+    check_photos(
+        "photos of a boat taken with my iPhone 15",
+        "a boat",
+        &iphone_15,
+    );
+    let sony = [camera("sony ilce 7m3")];
+    check_photos("pictures shot on a Sony ILCE-7M3", "", &sony);
+    let june = taken_in_june_2024();
+    check_photos("photos taken in june 2024", "", &june);
+    let both = [&[camera("iphone")][..], &june].concat();
+    check_photos("photos taken with my iphone in june 2024", "", &both);
+    let last_week = Condition::Taken(End::Since, NOW - 7 * DAY_SECONDS);
+    check_photos("photos of a boat taken last week", "a boat", &[last_week]);
+}
+
+#[test]
+fn a_camera_no_photo_was_taken_with_is_searched_for() {
+    for q in [
+        "photos taken with grandma",
+        "photos taken with phone",
+        "photos taken with",
+    ] {
+        assert!(parse_with_cameras(q).taken.is_empty(), "{q}");
+    }
+}
+
+#[test]
+fn taken_is_only_about_photos() {
+    for q in [
+        "decisions taken in june 2024",
+        "notes taken with iphone",
+        "files taken with iphone",
+    ] {
+        assert!(parse_with_cameras(q).taken.is_empty(), "{q}");
+    }
+}
+
+#[test]
+fn megapixels_are_width_times_height() {
+    let over_12 = Condition::Pixels(Side::Over, 12_000_000);
+    for q in ["photos over 12 megapixels", "images larger than 12mp"] {
+        let photos = Condition::Type(FileType::Image);
+        check(q, "", &[photos, over_12.clone()]);
+    }
+}
+
+#[test]
+fn modified_is_not_when_a_photo_was_taken() {
+    let last_week = NOW - 7 * DAY_SECONDS;
+    let photos = Condition::Type(FileType::Image);
+    let dated = Condition::Since(last_week);
+    check("photos from last week", "", &[photos.clone(), dated]);
+    let modified = Condition::Modified(End::Since, last_week);
+    check("photos modified last week", "", &[photos, modified]);
+}
+
 fn since(q: &str) -> i64 {
     match parse(q).filter.0.as_slice() {
         [Condition::Type(_), Condition::Since(t)] => *t,
@@ -408,8 +505,12 @@ fn dated_at(now: i64, q: &str, text: &str, since: Option<Month>, before: Option<
     let (mut from, mut to) = (None, None);
     for c in &got.filter.0 {
         match c {
-            Condition::Since(t) => from = Some(midnight_of(*t)),
-            Condition::Before(t) => to = Some(midnight_of(*t)),
+            Condition::Since(t) | Condition::Modified(End::Since, t) => {
+                from = Some(midnight_of(*t))
+            }
+            Condition::Before(t) | Condition::Modified(End::Before, t) => {
+                to = Some(midnight_of(*t))
+            }
             Condition::Type(_) => {}
             other => panic!("{q}: {other:?}"),
         }
@@ -562,7 +663,7 @@ fn in_folders(q: &str) -> (String, Vec<Condition>) {
         "/h/notes",
         "/m/Notes",
     ];
-    let got = Query::parse_at(q, NOW, &Folders::new(folders.map(Into::into)));
+    let got = Query::parse_at(q, NOW, &indexed_folders(folders.map(Into::into)));
     (got.text, got.filter.0)
 }
 
@@ -634,8 +735,38 @@ fn a_folder_holds_what_is_anywhere_in_it() {
 }
 
 /// Each filter in `q`, and the query without it.
+#[test]
+fn a_query_for_one_kind_of_file_says_which() {
+    for (q, kind) in [
+        ("videos over 1 gb", "media"),
+        ("audio files about tents", "media"),
+        ("longer than 10 minutes", "media"),
+        ("photos of a boat", "image"),
+        ("pdfs about tax", "document"),
+        ("spreadsheets from last week", "document"),
+        ("code: retry a download", "code"),
+        ("code: retry in python", "code"),
+    ] {
+        assert_eq!(parse(q).only_kind(), Some(kind), "{q}");
+    }
+}
+
+#[test]
+fn a_query_for_more_than_one_kind_of_file_names_none() {
+    for q in [
+        "a boat",
+        "files over 5 mb",
+        "documents about tax",
+        "files except videos",
+        "how to compress a pdf",
+        "\"videos over 1 gb\"",
+    ] {
+        assert_eq!(parse(q).only_kind(), None, "{q}");
+    }
+}
+
 fn removable(q: &str) -> Vec<(String, String)> {
-    let folders = Folders::new(["/h/Downloads".into()]);
+    let folders = indexed_folders(["/h/Downloads".into()]);
     Query::removable_at(q, NOW, &folders)
 }
 
@@ -745,7 +876,7 @@ fn removing_a_filter_changes_nothing_else() {
                 format!("{lead}{text}{a} and {b}"),
                 format!("{lead}{a} {text}{b}"),
             ] {
-                let folders = Folders::new(["/h/Downloads".into()]);
+                let folders = indexed_folders(["/h/Downloads".into()]);
                 let before = Query::parse_at(&q, NOW, &folders);
                 for (filter, left) in removable(&q) {
                     let after = Query::parse_at(&left, NOW, &folders);
@@ -772,11 +903,15 @@ fn every_condition_is_decided_once() {
         Condition::Length(Side::Under, 60.0),
         Condition::Since(0),
         Condition::Before(0),
+        Condition::Modified(End::Since, 0),
+        Condition::Taken(End::Before, 0),
+        Condition::Camera("iphone".into()),
+        Condition::Pixels(Side::Over, 0),
         PYTHON,
         Condition::In(vec!["/h".into()]),
     ];
     for c in all.into_iter().flat_map(|c| [c.clone(), c.not()]) {
-        let by_path = c.on_path(Path::new("/a.pdf")).is_some();
+        let by_path = c.on_path(Path::new("/a.pdf"), None).is_some();
         assert_ne!(c.sql().is_some(), by_path, "{c:?}");
     }
 }

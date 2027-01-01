@@ -137,7 +137,9 @@ impl SettingsWindow {
             if s.encrypted {
                 let row = Row::new("Key");
                 let row = if rekeying {
-                    row.tint(p.error_tint)
+                    row.help("Re-encrypts the index with a new key.")
+                        .tone(Tone::Error)
+                        .tint(p.error_tint)
                 } else {
                     row
                 };

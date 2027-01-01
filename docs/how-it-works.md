@@ -19,20 +19,23 @@ Image indexing is disabled by default. When enabled, images are embedded directl
 
 - Text queries match images under **vinoSearch Images** in KRunner, or after text results in GNOME Shell, using their own `min_score` threshold.
 - Turning images on scans all roots for photos (download the vision encoder first via `vinosearch fetch-model` or the Model page); turning them off removes them from the index.
-- HEIC and AVIF photos are converted to JPEG in a private temporary directory via `libheif`'s `heif-convert` (`libheif-tools` on Fedora, `libheif-examples` on Debian/Ubuntu, `libheif` on Arch). If `heif-convert` is missing, those photos are skipped and automatically picked up once it is installed.
+- HEIC and AVIF photos are converted to JPEG in a private temporary directory via `libheif`'s `heif-convert` (`libheif-tools` on Fedora, `libheif-examples` on Debian/Ubuntu, `libheif` on Arch). If `heif-convert` is missing, those photos are skipped and picked up within a minute of installing it, without a restart. The **Index** page names any program that is missing, with a button to copy the command that installs it (Fedora, Debian, Ubuntu, Arch and distributions based on them).
+- SVG files are drawn by `librsvg`'s `rsvg-convert` (`librsvg2-tools` on Fedora, `librsvg2-bin` on Debian/Ubuntu, `librsvg` on Arch), then treated like any other image. Without it they are skipped until it is installed. The file is passed on stdin, so it can't pull in other files or the network, and drawing stops after 10 seconds of processor time. Transparent drawings go on white, or on dark grey if they are nearly all white. SVGs of 64x64 or smaller are taken for icons and skipped.
 - Visible text inside images is extracted via [OCR](#ocr) so screenshots and receipts match by their words as well as visually.
+- The camera, date taken, and size are read from each photo's header for [filters](using.md#filters). HEIC and AVIF need no decoder for this. Photos indexed by an older version are filled in while the service is idle, without running the model again. GPS coordinates are not read.
 - Near-duplicate grouping (`dupes::collapse`) collapses copies, resized exports, edits, and burst shots under the best-scoring image as `(+N similar)` in KRunner and GNOME Shell.
-- `vinosearch similar <image>` finds visually similar indexed photos by image-to-image similarity (use `--min-score` to filter results).
+- `vinosearch similar <image>` finds visually similar indexed photos by image-to-image similarity (use `--min-score` to filter results). See [Similar files](#similar-files) for the rest.
 
 ### Documents
 
 Document indexing is disabled by default because document directories often contain financial statements, tax forms, and bank exports whose extracted text stays readable in the index unless [Encryption at rest](#encryption-at-rest) is enabled. Turning documents off drops them from the index.
 
-Supported formats: PDF (per-page text), Word, PowerPoint, Excel, and OpenDocument (including macro/template variants and `.fodt`/`.fodp`), legacy `.doc`/`.ppt`, RTF, EPUB, SRT/WebVTT subtitles, and CSV/TSV. Spreadsheet and CSV chunks prepend the header row.
+Supported formats: PDF (per-page text), Word, PowerPoint, Excel, and OpenDocument (including macro/template variants and `.fodt`/`.fodp`), legacy `.doc`/`.ppt`, RTF, EPUB, SRT/WebVTT subtitles, CSV/TSV, and Jupyter notebooks. Spreadsheet and CSV chunks prepend the header row.
 
 - Repeated running headers, footers, and page numbers are stripped from PDFs during extraction.
 - Scanned PDFs without a text layer are OCR'd page by page when poppler (`pdfinfo` and `pdftoppm`, from `poppler-utils` or `poppler`) is installed.
 - Long documents index their initial sections immediately and finish remaining parts in the background so one large book does not block smaller files.
+- Jupyter notebooks (`.ipynb`) index their markdown and code cells, not their outputs, and results name the cell. They come up in normal searches, not `code:` ones, but `.gitignore`, secret filenames, keys, and API tokens leave them out as they do code.
 - Each document parses in a memory- and CPU-limited child process (`vinosearch extract`). Unparseable files are skipped until modified.
 
 ### Code
@@ -53,6 +56,17 @@ Session indexing is disabled by default because transcripts record spoken or pla
 - Transcripts and summaries are indexed as chunks of the same file. Matches show under **vinoWhisper sessions** with timestamp, date, and duration (or AI-generated summary status), and offer **Open summary** or **Open transcript** actions.
 - Sessions open in `vinowhisper-gui` at the matched timestamp or summary. If vinoWhisper is not installed, the matched part is written to a temporary file under `$XDG_RUNTIME_DIR/vinosearch/sessions` and opened as text.
 - Enabling sessions automatically adds `$XDG_DATA_HOME/vinowhisper/transcripts` (taking only `.vwsession` files, ignoring active logs) while also indexing `.vwsession` files under other roots.
+
+### Other files, by name
+
+With **Find by name** on in **File types**, the search window, `vinosearch menu` and `vinosearch search` also list files whose contents aren't indexed, such as `.zip` or `.blend` files and formats that are off. It is off by default, since a format may be off to keep its files out of the index. Turning it off forgets the names.
+
+- The path, size and modified date are stored, about 300 bytes a file, without running a model.
+- A file is listed when its name has every word of the query, each from its start: `inv` finds `invoice.zip`.
+- Hidden files and [excluded folders](#default-exclusions) are left out.
+- [Filters](using.md#filters) on type, size, modified date and folder apply to names too. With only filters, as in "files over 1 gb", names are listed newest first.
+- Camera, resolution, length and date taken aren't known for these files, so a query with one of those lists no names. Neither do `code:` queries.
+- KRunner and GNOME Shell don't show them, since both already search file names.
 
 ### Default exclusions
 
@@ -76,6 +90,15 @@ Queries combine vector similarity and FTS5 lookups:
 - Filters pick the files before the best chunks are taken, so a match that would have ranked too low without them is still found.
 - Size and modified date come from the index, and length from what `ffprobe` reported when the file was indexed.
 - A query of filters alone is answered from SQLite without loading the model. Its results stay newest first, whatever was opened before.
+
+## Similar files
+
+`vinosearch similar <file>` and [`Similar` over D-Bus](dbus.md#devvinosearchcontrol1) list the indexed files most like one that is indexed, using the vectors already stored. No model is loaded.
+
+- An image is compared with images, code with code, and text, documents and sessions with each other. Audio and video are not compared.
+- A file's chunks are averaged, and files are ranked by how close their averages are. Each result points at the chunk closest to the average of the file you asked about.
+- Scores run high, since all the text in an index has something in common. In a test on project docs, other files had a median of 0.78 and two halves of one document 0.92. The order says more than the number.
+- An image that isn't indexed is embedded first, by the CLI only. Other files have to be indexed.
 
 ## OCR
 

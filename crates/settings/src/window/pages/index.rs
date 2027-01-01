@@ -2,8 +2,8 @@ use vino_ui::eframe::egui;
 
 use crate::window::{
     Align, Button, ChipKind, Column, LARGEST, LEGEND_SWATCH, Layout, Path, PathBuf, Request,
-    RichText, Row, SettingsWindow, Status, Target, Tone, a11y, ago, config, count, kind_colors,
-    middle_cut, partial_line, power_hold, size, theme, tilde, widgets,
+    RichText, Row, SettingsWindow, Status, Target, Tone, a11y, ago, copy_install_command, count,
+    kind_colors, middle_cut, partial_line, power_hold, programs, size, theme, tilde, widgets,
 };
 
 /// Documents indexed in part listed by name on the Index page; the rest are counted.
@@ -163,16 +163,7 @@ impl SettingsWindow {
                     .help(&s.model_changed)
                     .show(ui, |_, _| {});
             }
-            if s.no_decoder > 0 {
-                Row::new("Skipped")
-                    .help(&format!(
-                        "{} photos skipped. HEIC and AVIF files require heif-convert ({}).",
-                        count(s.no_decoder),
-                        config::HEIF_CONVERT_PACKAGES
-                    ))
-                    .tone(Tone::Warn)
-                    .show(ui, |_, _| {});
-            }
+            self.missing_programs(ui, s);
             if !s.partial.is_empty() {
                 Row::new("Partially indexed")
                     .help("Long documents finish indexing in the background.")
@@ -219,6 +210,27 @@ impl SettingsWindow {
         (self.largest_for.is_none() || !s.indexing) && self.largest_for != Some(s.chunks)
     }
 
+    /// What the service misses, and wl-copy, which this window runs itself.
+    fn missing_programs(&self, ui: &mut egui::Ui, s: &Status) {
+        let mut missing = s.missing_programs.clone();
+        if !(self.has_wl_copy)() {
+            missing.push(&programs::WL_COPY);
+        }
+        if missing.is_empty() {
+            return;
+        }
+        let advice = programs::advice(&missing);
+        let help = match s.no_decoder {
+            0 => advice,
+            1 => format!("1 image skipped. {advice}"),
+            n => format!("{} images skipped. {advice}", count(n)),
+        };
+        Row::new("Missing programs")
+            .help(&help)
+            .tone(Tone::Warn)
+            .show(ui, |ui, _| copy_install_command(ui, &missing));
+    }
+
     /// Where the index goes, with a one-click exclude: generated and copied
     /// trees are often most of it, which nobody would guess without seeing it.
     pub(in crate::window) fn largest(
@@ -260,12 +272,14 @@ impl SettingsWindow {
                             egui::vec2(ui.available_width(), 6.0),
                             egui::Sense::hover(),
                         );
-                        ui.painter().rect_filled(rect, 3.0, p.pressed);
+                        ui.painter()
+                            .rect_filled(rect, theme::shape::full(6.0), p.pressed);
                         let done = egui::Rect::from_min_size(
                             rect.min,
                             egui::vec2(rect.width() * share.clamp(0.0, 1.0), 6.0),
                         );
-                        ui.painter().rect_filled(done, 3.0, p.kinds[0]);
+                        ui.painter()
+                            .rect_filled(done, theme::shape::full(6.0), p.kinds[0]);
                         None
                     },
                     |ui, _| {

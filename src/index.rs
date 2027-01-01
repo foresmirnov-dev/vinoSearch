@@ -12,13 +12,16 @@ pub mod encryption;
 pub mod estimate;
 mod filter;
 pub mod media;
+pub mod names;
 pub(crate) mod ocr_cache;
 pub mod opened;
+pub mod photos;
 mod purge;
 mod query;
 mod schema;
 pub mod seal;
 pub mod searches;
+mod similar;
 pub(crate) mod tokens;
 mod vectors;
 mod words;
@@ -26,9 +29,11 @@ mod words;
 pub use ahead::ReadAhead;
 pub use among::{Among, list};
 pub use filter::Query;
+pub use filter::listed_kind;
 pub use purge::*;
 pub use query::*;
 pub use schema::open;
+pub use similar::{similar, similar_images};
 pub use vectors::Vectors;
 pub use words::Words;
 
@@ -181,6 +186,8 @@ pub struct FileTypes {
     sessions_dirs: Vec<PathBuf>,
     media: bool,
     max_media_seconds: Option<f64>,
+    /// Whether files whose contents aren't indexed are found by name.
+    names: bool,
     ignores: SharedIgnores,
 }
 
@@ -204,6 +211,7 @@ impl FileTypes {
             sessions_dirs: sessions_dirs(),
             media: formats.media_enabled() && crate::extract::media::ffmpeg(),
             max_media_seconds: formats.media_max_seconds()?,
+            names: formats.names_enabled(),
             ignores: SharedIgnores::default(),
         })
     }
@@ -228,6 +236,11 @@ impl FileTypes {
         (&self.sessions_dirs, self.sessions)
     }
 
+    /// A notebook is a document, so a plain search finds it, but is left out by
+    /// the same names and ignore files as code (pinned by
+    /// `tests::a_notebook_is_a_document_even_with_code_on`,
+    /// `tests::a_notebook_named_for_secrets_is_not_taken`,
+    /// `tests::a_git_ignored_notebook_is_not_taken`).
     pub fn kind(&self, path: &Path) -> Option<Kind> {
         let session = crate::extract::is_session(path);
         if !session && self.in_sessions_dir(path) {
@@ -243,13 +256,24 @@ impl FileTypes {
             return (self.code && !self.ignores.0.left_out(path)).then_some(Kind::Code);
         }
         if self.documents && crate::extract::is_document(path) {
-            return Some(Kind::Document);
+            let left_out = crate::extract::is_notebook(path) && self.ignores.0.left_out(path);
+            return (!left_out).then_some(Kind::Document);
         }
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
         if self.media && crate::config::MEDIA_EXTENSIONS.contains(&ext.as_str()) {
             return Some(Kind::Media);
         }
         self.images.contains(&ext).then_some(Kind::Image)
+    }
+
+    /// Whether `path` is found by its name while its contents aren't indexed.
+    /// Hidden files aren't, as hidden folders aren't walked (pinned by
+    /// `index::names::tests::a_hidden_file_is_not_kept`).
+    pub fn keeps_name(&self, path: &Path) -> bool {
+        let hidden = path
+            .file_name()
+            .is_none_or(|n| n.to_string_lossy().starts_with('.'));
+        self.names && !hidden && !self.in_sessions_dir(path)
     }
 
     /// Inside vinoWhisper's folders only sessions are taken: anything else
@@ -509,6 +533,7 @@ pub fn remove(conn: &Connection, path: &Path) -> Result<usize> {
         "DELETE FROM files WHERE path = ?1 OR (path >= ?2 AND path < ?3)",
         params![path.to_string_lossy(), under.from, under.to],
     )?;
+    names::remove(conn, path)?;
     Ok(n)
 }
 
@@ -562,6 +587,9 @@ pub fn index_file<E: Embed>(
         if let Some(p) = &probed {
             media::note(conn, key, p)?;
         }
+        if kind == Kind::Image {
+            photos::note(conn, key, &content.bytes)?;
+        }
         return Ok(Outcome::Duplicate);
     }
     if kind == Kind::Media {
@@ -577,11 +605,14 @@ pub fn index_file<E: Embed>(
         }
         Kind::Image => image_chunks(conn, emb, &seen, &content, &old, between)?,
     };
-    let chunked = match built {
-        ControlFlow::Break(outcome) => return Ok(outcome),
-        ControlFlow::Continue(chunked) => chunked,
+    let outcome = match built {
+        ControlFlow::Break(outcome) => outcome,
+        ControlFlow::Continue(chunked) => write_file(conn, &seen, &content.hash, &chunked)?,
     };
-    write_file(conn, &seen, &content.hash, &chunked)
+    if kind == Kind::Image {
+        photos::note(conn, key, &content.bytes)?;
+    }
+    Ok(outcome)
 }
 
 fn write_file(
@@ -946,9 +977,11 @@ fn image_chunks<E: Embed>(
         Err(e) => {
             eprintln!("skip {}: {e:#}", seen.path.display());
             seen.record(conn, &content.hash)?;
-            return Ok(ControlFlow::Break(Outcome::Unreadable {
-                no_decoder: e.downcast_ref::<crate::ml::vision::NoDecoder>().is_some(),
-            }));
+            let no_decoder = e.downcast_ref::<crate::ml::vision::NoDecoder>().is_some();
+            if no_decoder {
+                purge::skipped_without_decoder(conn)?;
+            }
+            return Ok(ControlFlow::Break(Outcome::Unreadable { no_decoder }));
         }
     };
     let picture = emb.image(&pixels)?;
@@ -1556,7 +1589,7 @@ pub fn indexable(entry: &walkdir::DirEntry, types: &FileTypes) -> Option<(Kind, 
 }
 
 /// Paths under `root` the index is behind on: new, changed, gone, excluded or
-/// no longer wanted. Needs no model (pinned by
+/// no longer wanted. Brings the names of the rest up to date. Needs no model (pinned by
 /// `tests::stale_finds_new_changed_and_gone_files`).
 #[cfg(test)]
 pub fn stale(
@@ -1581,6 +1614,7 @@ pub fn stale_with_mtime(
     types: &FileTypes,
 ) -> Result<Vec<(PathBuf, i64)>> {
     let mut known = stamps_under(conn, root)?;
+    let mut names = names::Check::of(conn, root, types)?;
     let mut out = Vec::new();
     for entry in walk(root, ex).filter(|e| e.file_type().is_file()) {
         let path = entry.path();
@@ -1590,6 +1624,9 @@ pub fn stale_with_mtime(
             if was.is_some() {
                 out.push((path.to_path_buf(), i64::MAX));
             }
+            if let Some(names) = &mut names {
+                names.saw(&entry);
+            }
             continue;
         };
         let stamp = stamp_of(&meta);
@@ -1598,6 +1635,9 @@ pub fn stale_with_mtime(
         }
     }
     out.extend(known.into_keys().map(|p| (PathBuf::from(p), i64::MAX)));
+    if let Some(names) = names {
+        names.finish(conn)?;
+    }
     Ok(out)
 }
 
@@ -1651,8 +1691,14 @@ pub fn index<E: Embed>(
     add_root(conn, &root)?;
     let mut stats = Stats::default();
     let mut seen = HashSet::new();
-    for entry in walk(&root, ex) {
-        if !entry.file_type().is_file() || !wanted(entry.path(), types) {
+    let mut names = names::Check::of(conn, &root, types)?;
+    for entry in walk(&root, ex).filter(|e| e.file_type().is_file()) {
+        if let Some(names) = &mut names
+            && indexable(&entry, types).is_none()
+        {
+            names.saw(&entry);
+        }
+        if !wanted(entry.path(), types) {
             continue;
         }
         if let Some(p) = entry.path().to_str() {
@@ -1668,6 +1714,9 @@ pub fn index<E: Embed>(
         }
         stats.add(outcome);
         after(&stats, conn, emb)?;
+    }
+    if let Some(names) = names {
+        names.finish(conn)?;
     }
     stats.removed = remove_unseen_under(conn, &root, &seen)? + purged;
     Ok(stats)
@@ -1743,6 +1792,7 @@ fn forget_root(conn: &Connection, root: &Path) -> Result<usize> {
             n += tx.execute("DELETE FROM files WHERE path = ?1", [p])?;
         }
         tx.commit()?;
+        names::retain_under(conn, root, covered)?;
         n
     };
     if n > 0 {
@@ -2363,6 +2413,42 @@ mod tests {
             ]
         );
         assert_eq!(largest_folders(&conn, 1).unwrap().len(), 1);
+    }
+
+    fn documents_on_and_code(on: bool) -> FileTypes {
+        let mut formats = Formats::default();
+        formats.documents.enabled = Some(true);
+        formats.code.enabled = Some(on);
+        FileTypes::new(&formats).unwrap()
+    }
+
+    #[test]
+    fn a_notebook_is_a_document_even_with_code_on() {
+        let path = Path::new("/r/churn.ipynb");
+        for code in [false, true] {
+            let types = documents_on_and_code(code);
+            assert_eq!(types.kind(path), Some(Kind::Document));
+        }
+        assert_eq!(FileTypes::default().kind(path), None);
+    }
+
+    #[test]
+    fn a_notebook_named_for_secrets_is_not_taken() {
+        let types = documents_on_and_code(false);
+        assert_eq!(types.kind(Path::new("/r/credentials.ipynb")), None);
+        let pdf = Path::new("/r/credentials.pdf");
+        assert_eq!(types.kind(pdf), Some(Kind::Document));
+    }
+
+    #[test]
+    fn a_git_ignored_notebook_is_not_taken() {
+        let repo = Scratch::new("notebook-ignored");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::write(repo.join(".gitignore"), "scratch.ipynb\n").unwrap();
+        let types = documents_on_and_code(false);
+        assert_eq!(types.kind(&repo.join("scratch.ipynb")), None);
+        let kept = types.kind(&repo.join("report.ipynb"));
+        assert_eq!(kept, Some(Kind::Document));
     }
 
     #[test]

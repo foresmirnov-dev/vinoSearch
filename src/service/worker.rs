@@ -404,7 +404,7 @@ fn prepare_index(status: &Status, conn: &rusqlite::Connection) -> Result<()> {
     }
     let retry = index::retry_undecodable(conn)?;
     if retry > 0 {
-        eprintln!("a HEIF decoder is installed now: {retry} photos will be indexed");
+        eprintln!("heif-convert or rsvg-convert is installed: {retry} images will be tried again");
     }
     let ocr = crate::ml::model::ocr_dir().is_ok_and(|d| crate::ml::model::ocr_present(&d));
     let scans = index::retry_scans(conn, ocr)?;
@@ -638,7 +638,11 @@ fn check_unread(
         work.found_with_mtime(index::stale_with_mtime(conn, path, ex, types)?);
         return Ok(true);
     }
-    if index::settled_unread(conn, path, types)?.is_some() {
+    let settled = index::settled_unread(conn, path, types)?.is_some();
+    // Settling a file whose contents aren't indexed drops its name (pinned by
+    // `tests::a_new_file_found_by_name_is_kept_as_it_appears`).
+    index::names::note_changed(conn, path, types)?;
+    if settled {
         st.files_seen += 1;
         return Ok(true);
     }
@@ -872,6 +876,8 @@ struct Worker<E, L> {
     rest_failures: RestFailures,
     /// False once media's models were missing, until a Retry (a fetch sends one).
     media_models: bool,
+    /// Photos indexed before their headers were read may be left.
+    photos_left: bool,
     run: index::Stats,
     did_work: bool,
     /// The model's last use: the idle unload counts from it.
@@ -949,6 +955,7 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
             rest_ready: true,
             rest_failures: RestFailures::default(),
             media_models: true,
+            photos_left: true,
             run: index::Stats::default(),
             did_work: false,
             last_job: Instant::now(),
@@ -1166,16 +1173,33 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
             .map(|d| if self.unused { d.min(WARM_HOLD) } else { d })
     }
 
+    /// Whether an older index has something left to fill in while idle.
+    fn has_upkeep(&self) -> bool {
+        let unstored = |l: &Loaded<E>| l.vectors.has_unstored();
+        self.photos_left || self.loaded.as_ref().is_some_and(unstored)
+    }
+
+    /// A little of it, as a query can be waiting behind it.
+    fn keep_up(&mut self) {
+        if let Some(l) = self.loaded.as_mut().filter(|l| l.vectors.has_unstored()) {
+            if let Err(e) = l.vectors.store_some(&self.conn) {
+                eprintln!("vectors not stored for the next load: {e:#}");
+            }
+            return;
+        }
+        self.photos_left = index::photos::fill_some(&self.conn).unwrap_or_else(|e| {
+            eprintln!("photo details not read until the next start: {e:#}");
+            false
+        });
+    }
+
     fn wait_for_job(&mut self, cli_indexing: bool) -> Waited {
-        if !cli_indexing && let Some(l) = self.loaded.as_mut().filter(|l| l.vectors.has_unstored())
-        {
+        if !cli_indexing && self.has_upkeep() {
             return match self.jobs.try_recv() {
                 Ok(job) => Waited::Job(job),
                 Err(mpsc::TryRecvError::Disconnected) => Waited::Closed,
                 Err(mpsc::TryRecvError::Empty) => {
-                    if let Err(e) = l.vectors.store_some(&self.conn) {
-                        eprintln!("vectors not stored for the next load: {e:#}");
-                    }
+                    self.keep_up();
                     Waited::TimedOut
                 }
             };
@@ -2135,6 +2159,38 @@ mod tests {
     }
 
     #[test]
+    fn a_new_file_found_by_name_is_kept_as_it_appears() {
+        let h = Harness::new("names");
+        h.write("kept.md", "apples\n");
+        h.status.work.root(h.root());
+        h.run(|_| {});
+        let mut conn = index::open(&h.db()).unwrap();
+        let mut formats = Config::default().formats;
+        formats.names.enabled = Some(true);
+        let rules = Rules {
+            excludes: Config::default().excludes().unwrap(),
+            types: FileTypes::new(&formats).unwrap(),
+        };
+        let scene = h.write("scene.blend", "x\n");
+        let mut check = |path: &Path| {
+            check(
+                &mut conn,
+                &mut FakeEmbed::default(),
+                path,
+                &rules,
+                &mut index::Stats::default(),
+                &h.status.work,
+                &mut |_, _| Ok(()),
+            )
+            .unwrap();
+            index::names::has(&conn, path.to_str().unwrap()).unwrap()
+        };
+        assert!(check(&scene));
+        fs::remove_file(&scene).unwrap();
+        assert!(!check(&scene));
+    }
+
+    #[test]
     fn an_older_index_gets_its_vectors_stored_once_a_query_is_answered() {
         let h = Harness::new("store-vectors");
         h.write("a.md", "apples\n");
@@ -2177,6 +2233,32 @@ mod tests {
         assert_eq!(rows(), 1);
         drop(tx);
         worker.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn photos_indexed_before_their_headers_were_read_are_filled_in_with_no_model() {
+        let h = Harness::new("fill-photos");
+        let photo = h.write("a.jpg", "");
+        fs::write(&photo, crate::extract::photo::tests::jpeg(16, 16, &[])).unwrap();
+        let conn = index::open(&h.db()).unwrap();
+        conn.execute(
+            "INSERT INTO files (path, mtime, size) VALUES (?1, 0, 0)",
+            [photo.to_str().unwrap()],
+        )
+        .unwrap();
+        let mut opts = h.options();
+        opts.file.formats.images.enabled = Some(true);
+        opts.types = FileTypes::new(&opts.file.formats).unwrap();
+        let (_jobs, rx) = mpsc::channel();
+        let no_model = |_: &str| -> Result<FakeEmbed> { panic!("no model is needed") };
+        let mut worker = Worker::start(rx, opts, no_model).unwrap();
+        while worker.has_upkeep() {
+            worker.keep_up();
+        }
+        let filled: i64 = conn
+            .query_row("SELECT count(*) FROM photos", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(filled, 1);
     }
 
     #[test]

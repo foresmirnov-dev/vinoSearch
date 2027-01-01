@@ -19,9 +19,9 @@ Bus names and `Status` keys are defined as constants in `vinosearch_shared::dbus
 
 | Method | Description |
 |---|---|
-| `Actions() → a(sss)` | Returns match actions: `open-folder` and `show-all`. |
+| `Actions() → a(sss)` | Returns match actions, among them `open-folder`, `find-similar` and `show-all`. |
 | `Match(s query)` | Searches the index (`code:` queries search source code only, and [filters](using.md#filters) apply here and in every search below). Each match includes `subtext`, `urls`, `category`, `actions` (including `open-summary` / `open-transcript` on vinoWhisper sessions), and `line` (`u`) or `page` (`u`) for `vinosearch menu`. |
-| `Run(s matchId, s actionId)` | Rejects non-indexed IDs. Default action opens the file at the match (or plays the indexed recording for a session transcript, while `open-transcript` opens the text). `open-folder` opens the parent directory; `show-all` opens `vinosearch-settings --search`. |
+| `Run(s matchId, s actionId)` | Rejects non-indexed IDs. Default action opens the file at the match (or plays the indexed recording for a session transcript, while `open-transcript` opens the text). `open-folder` opens the parent directory; `find-similar` opens `vinosearch-settings --similar` with the file, and isn't offered for audio and video. `show-all` opens `vinosearch-settings --search`. |
 
 ### Opening at the match
 
@@ -47,7 +47,7 @@ Because GNOME Shell ignores `~/.local/share` for search providers, `vinosearch i
 
 ## `dev.vinosearch.Control1`
 
-`Status` reads shared worker state, `RecentFiles`, `Filters` and the past-search methods use SQLite directly, and mutating methods enqueue work. `Search` waits for the worker if indexing or loading models, and `FileText` extracts documents on a dedicated thread. Errors return `org.freedesktop.DBus.Error.Failed`.
+`Status` reads shared worker state, `RecentFiles`, `Names`, `Filters`, `OnlyKind` and the past-search methods use SQLite directly, and mutating methods enqueue work. `Search` waits for the worker if indexing or loading models. `FileText` and `Similar` run on a thread of their own. Errors return `org.freedesktop.DBus.Error.Failed`.
 
 | Method | Signature | Description |
 |---|---|---|
@@ -68,15 +68,18 @@ Because GNOME Shell ignores `~/.local/share` for search providers, `vinosearch i
 | `LargestFolders` | `(u limit) → a(st)` | Returns up to `limit` non-overlapping subfolders with the most chunks as `(path, chunks)`. |
 | `RecentFiles` | `(u limit) → a(ssx)` | Returns up to `limit` (max 50) recent text files and documents as `(path, kind, mtime_unix)`. |
 | `Search` | `(s query, u limit) → a(ssdssux)` | Full search (max 100 per kind) returning `(path, kind, score, snippet, unit, at, mtime_unix)`. `kind` is `text`, `document`, `session`, `media`, `image`, or `code`. |
+| `Names` | `(s query, u limit) → a(ssdssux)` | Files whose contents aren't indexed whose name has every word of `query`, best first (max 100), as `Search` returns them with `kind` `name` and `score` 0. Empty while `[formats.names]` is off, for fewer than 3 characters, for `code:` queries, and for filters only an indexed file can meet: camera, resolution, length and date taken. Newest first for filters alone. Needs no model. |
+| `Similar` | `(s path, u limit) → a(ssdssux)` | The indexed files most like the indexed one at `path`, best first (max 100), as `Search` returns them. Nothing is left out for a low score. Needs no model. Fails if `path` has nothing in the index to compare; audio and video never do. |
 | `Filters` | `(s query) → a(ss)` | The words of `query` that are read as [filters](using.md#filters), in order, as `(filter, query_without_it)`. The second is empty when nothing is left. |
+| `OnlyKind` | `(s query) → s` | The one kind of file `query` can find, named as in `Search`: `media` for "videos over 1 gb". Empty if it can find several. Doesn't say whether that kind is turned on. |
 | `Searches` | `() → a(ssb)` | The search window's past searches as `(query, filters, saved)`: saved ones, then up to 50 recent ones, each newest first. `filters` is text the window wrote, empty for none. |
 | `RememberSearch` | `(s query, s filters) → ()` | Adds a recent search, or moves it to the top. Leaves a saved one as it is, and does nothing while `remember_searches` is off. |
 | `SaveSearch` | `(s query, s filters) → ()` | Saves a search, with these filters if it was saved already. |
 | `UnsaveSearch` | `(s query) → ()` | Makes a saved search a recent one again. |
 | `ForgetSearch` | `(s query) → ()` | Removes a search, saved or not. |
-| `Open` | `(s path, u at) → ()` | Opens an indexed file at position `at` (`0` for start; seconds for media). Fails if not indexed. |
+| `Open` | `(s path, u at) → ()` | Opens an indexed file, or one `Names` finds, at position `at` (`0` for start; seconds for media). Fails for any other. |
 | `Play` | `(s path, u second) → ()` | Plays an indexed media file or a session's indexed recording from `second`. |
-| `OpenFolder` | `(s path) → ()` | Opens the parent directory of an indexed file via `xdg-open`. |
+| `OpenFolder` | `(s path) → ()` | Opens the parent directory of an indexed file, or one `Names` finds, via `xdg-open`. |
 | `FileText` | `(s path) → s` | Returns extracted text of an indexed text file, document, or session transcript (not images or scanned-only PDFs). |
 
 ### `Status` keys
@@ -108,7 +111,8 @@ Because GNOME Shell ignores `~/.local/share` for search providers, `vinosearch i
 | `cache_bytes` | `t` | Disk usage of OpenVINO's compiled-model cache. |
 | `last_checked` | `t` | Unix timestamp of the last root reconciliation (`0` if none yet). |
 | `last_indexed` | `t` | Unix timestamp of the last index update (`0` if none yet). |
-| `no_decoder` | `x` | Count of HEIC/HEIF/AVIF files skipped because `heif-convert` is missing. |
+| `no_decoder` | `x` | Count of HEIC/HEIF/AVIF files skipped because `heif-convert` is missing, and SVG files because `rsvg-convert` is. |
+| `missing_programs` | `as` | Programs that aren't installed and that something needs: `heif-convert`, `rsvg-convert` or `pdftoppm` with files waiting for them, `ffmpeg` with media on. |
 | `model_changed` | `s` | Reason part of the index was dropped for re-indexing, or empty. |
 | `encrypted` | `b` | Whether the on-disk index is encrypted. |
 | `seal` | `s` | Sealing method: `tpm`, `host`, `keyring`, `memory`, or empty. |

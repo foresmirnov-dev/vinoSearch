@@ -39,6 +39,7 @@ fn window(page: Page, name: &str) -> (SettingsWindow, Receiver<Request>) {
     link.shared.lock().unwrap().largest = Some(vec![("/srv/notes/build".into(), 200)]);
     let mut w = SettingsWindow::with(Some(page), link, dir.join("config.toml"));
     w.estimator = estimated;
+    w.has_wl_copy = || true;
     w.models_dir = Some(dir.join("models"));
     w.editors = Some(vec![App {
         id: "org.kde.kate.desktop".into(),
@@ -419,6 +420,13 @@ fn code_is_opt_in_and_saved_as_it_is_turned_on() {
 }
 
 #[test]
+fn finding_other_files_by_name_is_opt_in_and_saved_as_it_is_turned_on() {
+    let h = file_types_with_switched_on("search-names", "Find other files by name");
+    let saved = saved_config(&h);
+    assert!(saved.contains("[formats.names]\nenabled = true"), "{saved}");
+}
+
+#[test]
 fn sessions_are_opt_in_with_a_nudge_towards_encryption() {
     let h = file_types_with_switched_on("search-sessions", "Index vinoWhisper sessions");
     assert!(h.state().config.formats.sessions_enabled());
@@ -790,6 +798,49 @@ fn the_index_page_says_why_power_holds_indexing() {
         h.get_by_label(says);
         assert!(h.query_by_role_and_label(Role::Button, "Stop").is_none());
     }
+}
+
+#[test]
+fn missing_programs_are_named_with_their_install_command_to_copy() {
+    let missing = [&programs::RSVG_CONVERT, &programs::WL_COPY];
+    let (mut w, _requests) = window(Page::Index, "missing-programs");
+    w.has_wl_copy = || false;
+    if let Some(Ok(s)) = &mut w.link.shared.lock().unwrap().status {
+        s.no_decoder = 4;
+        s.missing_programs = vec![&programs::RSVG_CONVERT];
+    }
+    let mut h = harness(w, WIDE, Theme::Light);
+    h.get_by_label_contains("4 images skipped. Install rsvg-convert for SVG files, and wl-copy");
+    let Some(command) = programs::install_command(&missing) else {
+        assert!(h.query_by_label("Copy install command").is_none());
+        return;
+    };
+    h.get_by_label("Copy install command").click();
+    let mut copied = None;
+    for _ in 0..4 {
+        h.step();
+        let commands = &h.output().platform_output.commands;
+        copied = copied.or(commands.iter().find_map(|c| match c {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        }));
+    }
+    assert_eq!(copied, Some(command));
+}
+
+#[test]
+fn nothing_missing_shows_no_row_for_it() {
+    let (w, _requests) = window(Page::Index, "nothing-missing");
+    let h = harness(w, WIDE, Theme::Light);
+    assert!(h.query_by_label_contains("Missing programs").is_none());
+}
+
+#[test]
+fn media_without_ffmpeg_says_what_to_install() {
+    let (mut w, _requests) = window(Page::FileTypes, "no-ffmpeg");
+    w.config.formats.media.enabled = Some(true);
+    let h = harness(w, WIDE, Theme::Light);
+    h.get_by_label_contains("Install ffmpeg for audio and video.");
 }
 
 #[test]
@@ -1259,4 +1310,28 @@ fn theme_mode_switches_and_saves_on_appearance_page() {
     settle(&mut h);
     assert_eq!(h.state().config.theme(), "system");
     assert_eq!(Config::load(&config).unwrap().theme, None);
+}
+
+#[test]
+fn appearance_and_about_are_pinned_to_the_bottom_of_the_sidebar() {
+    let (w, _requests) = window(Page::Index, "sidebar-foot");
+    let h = harness(w, TALL, Theme::Dark);
+    h.get_by_role_and_label(Role::TabList, "Pages");
+    h.get_by_role_and_label(Role::TabList, "App");
+    let integration = h.get_by_role_and_label(Role::Tab, "Integration").rect();
+    let appearance = h.get_by_role_and_label(Role::Tab, "Appearance").rect();
+    let about = h.get_by_role_and_label(Role::Tab, "About").rect();
+    assert!(
+        appearance.top() > integration.bottom() + 40.0,
+        "Appearance ({appearance:?}) should sit pinned below Integration ({integration:?})"
+    );
+    assert!(
+        about.top() >= appearance.bottom(),
+        "About ({about:?}) should sit below Appearance ({appearance:?})"
+    );
+    assert!(
+        TALL[1] - about.bottom() < 32.0,
+        "About ({about:?}) should sit near the bottom of the sidebar ({})",
+        TALL[1]
+    );
 }

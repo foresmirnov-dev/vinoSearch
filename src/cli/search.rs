@@ -5,7 +5,7 @@ use crate::index::{self, Hit, Kind};
 use crate::ml::vision;
 use crate::search::results::{Found, found};
 use crate::{Settings, embedder, snippet};
-use anyhow::Result;
+use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -15,6 +15,8 @@ use std::time::Instant;
 struct Document<'a> {
     filters: &'a [String],
     results: Vec<Match>,
+    /// Files whose contents aren't indexed, found by name.
+    names: Vec<String>,
 }
 
 /// A `Found` by the names `Control1.Search` documents, and the files with
@@ -63,9 +65,13 @@ fn to_four_places(score: f64) -> f64 {
     (score * 1e4).round() / 1e4
 }
 
-fn print_json(filters: &[String], hits: Vec<Hit>) -> Result<()> {
+fn print_json(filters: &[String], hits: Vec<Hit>, names: Vec<String>) -> Result<()> {
     let results = hits.into_iter().filter_map(Match::of).collect();
-    let document = Document { filters, results };
+    let document = Document {
+        filters,
+        results,
+        names,
+    };
     println!("{}", serde_json::to_string_pretty(&document)?);
     Ok(())
 }
@@ -85,16 +91,23 @@ pub fn search(
     if !query.taken.is_empty() {
         eprintln!("filters: {}", query.taken.join(", "));
     }
+    let off = query.only_kind().and_then(|k| s.file.formats.turned_off(k));
+    if let Some(off) = off {
+        eprintln!("{off}");
+    }
+    let names = index::names::find(&conn, &query, n)?;
+    let names: Vec<String> = names.into_iter().map(|n| n.path).collect();
     if query.lists_files() {
         let hits = index::list(&conn, &query.filter, n)?;
         if json {
-            print_json(&query.taken, hits)?;
+            print_json(&query.taken, hits, names)?;
             return Ok(true);
         }
         for hit in hits {
             println!("{}", hit.path);
             print_copies(&hit);
         }
+        print_names(&names);
         return Ok(true);
     }
     let mut emb = embedder(openvino_dir, &s.device)?;
@@ -125,7 +138,7 @@ pub fn search(
         t1.elapsed().as_secs_f64() * 1e3
     );
     if json {
-        print_json(&query.taken, hits)?;
+        print_json(&query.taken, hits, names)?;
         return Ok(true);
     }
     for hit in hits {
@@ -142,7 +155,14 @@ pub fn search(
         );
         print_copies(&hit);
     }
+    print_names(&names);
     Ok(true)
+}
+
+fn print_names(names: &[String]) {
+    for path in names {
+        println!("name   {path}");
+    }
 }
 
 /// Where in its file a hit is, as the text printed straight after the path:
@@ -171,7 +191,7 @@ fn print_copies(hit: &Hit) {
 }
 
 pub fn similar(
-    image: PathBuf,
+    file: &Path,
     n: usize,
     min_score: Option<f32>,
     json: bool,
@@ -179,43 +199,28 @@ pub fn similar(
     s: &Settings,
 ) -> Result<bool> {
     let conn = index::open(&index::default_db()?)?;
-    let path = std::fs::canonicalize(&image).unwrap_or(image);
+    let path = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_owned());
     let key = path.to_string_lossy().into_owned();
-    let t0 = Instant::now();
-    let q = match index::image_vector(&conn, &key)? {
-        Some(v) => v,
-        None => {
-            let bytes = std::fs::read(&path)?;
-            let pixels = vision::prepare(&vision::load(&bytes)?)?;
-            let mut emb = embedder(openvino_dir, &s.device)?;
-            emb.image(&pixels)?
-        }
-    };
-    let t1 = Instant::now();
     let vectors = index::Vectors::load(&conn)?;
-    let with_the_image_itself = n + 1;
-    let hits = index::search(
-        &conn,
-        &vectors,
-        &q,
-        None,
-        Kind::Image,
-        with_the_image_itself,
-    )?;
-    eprintln!(
-        "vector {:.1} ms, search {:.1} ms",
-        (t1 - t0).as_secs_f64() * 1e3,
-        t1.elapsed().as_secs_f64() * 1e3
-    );
-    let shown = hits
-        .into_iter()
-        .filter(|h| h.path != key && min_score.is_none_or(|m| h.score >= m))
-        .take(n);
+    let t0 = Instant::now();
+    let mut hits = match index::similar(&conn, &vectors, &key, n)? {
+        Some(hits) => hits,
+        None if index::listed_kind(&path) == Kind::Image => {
+            let pixels = vision::prepare(&vision::load(&std::fs::read(&path)?)?)?;
+            let v = embedder(openvino_dir, &s.device)?.image(&pixels)?;
+            index::similar_images(&conn, &vectors, &key, &v, n)?
+        }
+        None => bail!(
+            "{key} has no text in the index to compare. Index its folder first; only images can be compared without."
+        ),
+    };
+    eprintln!("compared in {:.1} ms", t0.elapsed().as_secs_f64() * 1e3);
+    hits.retain(|h| min_score.is_none_or(|m| h.score >= m));
     if json {
-        print_json(&[], shown.collect())?;
+        print_json(&[], hits, Vec::new())?;
         return Ok(true);
     }
-    for hit in shown {
+    for hit in hits {
         println!("{:.3}  {}", hit.score, hit.path);
         print_copies(&hit);
     }

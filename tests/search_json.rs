@@ -24,7 +24,10 @@ fn no_matches_is_an_empty_list_and_success() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("Documents aren't indexed."), "{said}");
     let got: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(got["results"], serde_json::json!([]));
+    assert_eq!(got["names"], serde_json::json!([]));
     assert_eq!(got["filters"].as_array().unwrap().len(), 2);
 }

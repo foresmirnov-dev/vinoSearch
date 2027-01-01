@@ -16,15 +16,19 @@ mod rules;
 mod tests;
 mod vocabulary;
 
+use conditions::kind_by_name;
+pub use conditions::listed_kind;
+pub(super) use conditions::{Condition, DATE, FileType, Sql};
 #[cfg(test)]
-pub(super) use conditions::Side;
-pub(super) use conditions::{Condition, FileType, Sql, listed_kind};
+pub(super) use conditions::{End, Side};
+pub(super) use dates::unix_time;
 
 use super::{Kind, scope};
 use anyhow::Result;
 use folders::Folders;
 use rusqlite::Connection;
 use std::path::Path;
+use vinosearch_shared::dbus::results;
 
 /// What a file must be: every condition holds.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -47,7 +51,48 @@ impl Filter {
 
     /// Whether those a path decides all hold for `path`.
     pub(super) fn takes(&self, path: &Path) -> bool {
-        self.0.iter().all(|c| c.on_path(path) != Some(false))
+        self.holds(path, Some(listed_kind(path)))
+    }
+
+    /// As `takes`, for a file found by its name.
+    pub(super) fn takes_name(&self, path: &Path) -> bool {
+        self.holds(path, kind_by_name(path))
+    }
+
+    fn holds(&self, path: &Path, kind: Option<Kind>) -> bool {
+        self.0.iter().all(|c| c.on_path(path, kind) != Some(false))
+    }
+}
+
+/// What of the index a query can name.
+#[derive(Default)]
+pub struct Indexed {
+    folders: Folders,
+    /// As `photos::camera_words`.
+    cameras: Vec<String>,
+}
+
+impl Indexed {
+    /// Looked up only for a query that may name one.
+    fn named_in(conn: &Connection, query: &str) -> Result<Self> {
+        let mut indexed = Self::default();
+        if reader::may_name_a_folder(query) {
+            indexed.folders = Folders::indexed(conn)?;
+        }
+        if reader::may_name_a_camera(query) {
+            indexed.cameras = super::photos::cameras(conn)?;
+        }
+        Ok(indexed)
+    }
+
+    /// Whether one's name has `words` in a row.
+    fn has_camera(&self, words: &str) -> bool {
+        let words = format!(" {words} ");
+        !words.trim().is_empty()
+            && self
+                .cameras
+                .iter()
+                .any(|c| format!(" {c} ").contains(&words))
     }
 }
 
@@ -67,32 +112,24 @@ pub struct Query {
 pub type Removable = (String, String);
 
 impl Query {
-    /// With no index at hand, so "in Downloads" is not read as a folder.
+    /// With no index at hand, so "in Downloads" is not read as a folder nor
+    /// "taken with my iphone" as a camera.
     pub fn parse(query: &str) -> Self {
-        Self::parse_at(query, super::opened::now(), &Folders::default())
+        Self::parse_at(query, super::opened::now(), &Indexed::default())
     }
 
-    /// With the folders in the index, looked up only for a query that may
-    /// name one.
+    /// With the folders and cameras in the index.
     pub fn parse_for(conn: &Connection, query: &str) -> Result<Self> {
-        let folders = Self::folders_for(conn, query)?;
-        Ok(Self::parse_at(query, super::opened::now(), &folders))
+        let indexed = Indexed::named_in(conn, query)?;
+        Ok(Self::parse_at(query, super::opened::now(), &indexed))
     }
 
-    fn folders_for(conn: &Connection, query: &str) -> Result<Folders> {
-        if reader::may_name_a_folder(query) {
-            Folders::indexed(conn)
-        } else {
-            Ok(Folders::default())
-        }
-    }
-
-    fn parse_at(query: &str, now: i64, folders: &Folders) -> Self {
+    fn parse_at(query: &str, now: i64, indexed: &Indexed) -> Self {
         let (text, kinds) = scope(query);
         let read = if kinds == [Kind::Code] {
-            reader::read_code(text, now, folders)
+            reader::read_code(text, now, indexed)
         } else {
-            reader::read(text, now, folders)
+            reader::read(text, now, indexed)
         };
         let read = read.unwrap_or_else(|| reader::Read {
             text: text.to_owned(),
@@ -109,16 +146,16 @@ impl Query {
 
     /// The filters in `query`, in order.
     pub fn removable(conn: &Connection, query: &str) -> Result<Vec<Removable>> {
-        let folders = Self::folders_for(conn, query)?;
-        Ok(Self::removable_at(query, super::opened::now(), &folders))
+        let indexed = Indexed::named_in(conn, query)?;
+        Ok(Self::removable_at(query, super::opened::now(), &indexed))
     }
 
-    fn removable_at(query: &str, now: i64, folders: &Folders) -> Vec<Removable> {
-        let parsed = Self::parse_at(query, now, folders);
+    fn removable_at(query: &str, now: i64, indexed: &Indexed) -> Vec<Removable> {
+        let parsed = Self::parse_at(query, now, indexed);
         let of_code = parsed.kinds == [Kind::Code];
         let prefix = if of_code { "code: " } else { "" };
         let read = |wording: &str| {
-            let got = Self::parse_at(&format!("{prefix}{wording}"), now, folders);
+            let got = Self::parse_at(&format!("{prefix}{wording}"), now, indexed);
             removal::Reading {
                 text: got.text,
                 taken: got.taken,
@@ -138,6 +175,20 @@ impl Query {
     /// Filters and nothing to search for: the files that match, newest first.
     pub fn lists_files(&self) -> bool {
         self.text.is_empty() && !self.filter.is_empty()
+    }
+
+    /// The one kind of file this can find, as a `results` value; None for any.
+    pub fn only_kind(&self) -> Option<&'static str> {
+        let of_filters = self.filter.0.iter().find_map(Condition::only_kind);
+        let of_scope = (self.kinds == [Kind::Code]).then_some(Kind::Code);
+        of_scope.or(of_filters).map(|kind| match kind {
+            Kind::Text => results::TEXT,
+            Kind::Document => results::DOCUMENT,
+            Kind::Image => results::IMAGE,
+            Kind::Code => results::CODE,
+            Kind::Session => results::SESSION,
+            Kind::Media => results::MEDIA,
+        })
     }
 
     /// Whether there is enough typed to search. A launcher's minimum is about

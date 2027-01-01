@@ -8,6 +8,7 @@ pub mod dbus;
 pub mod limits;
 pub mod models;
 pub mod numbers;
+pub mod programs;
 pub mod sandbox;
 pub mod version;
 pub mod xdg;

@@ -1,6 +1,6 @@
 //! Text out of documents: PDF pages, the XML inside Office and
 //! OpenDocument zips, spreadsheets, CSV with its header on every chunk, EPUB
-//! chapters, subtitles, and Word 97, PowerPoint 97 and RTF files.
+//! chapters, subtitles, Jupyter notebooks, and Word 97, PowerPoint 97 and RTF files.
 //! What comes out is chunked like any text file, numbered by page, slide or
 //! row instead of line. The indexer runs it in a child process with limits,
 //! since the files come from anywhere.
@@ -15,10 +15,13 @@ use std::time::Duration;
 
 mod html;
 pub mod media;
+mod notebook;
 mod ole;
 mod pdf;
+pub mod photo;
 mod rtf;
 pub mod session;
+pub mod svg;
 
 use html::entity;
 pub use html::html;
@@ -181,9 +184,42 @@ fn limit(resource: libc::__rlimit_resource_t, value: u64) -> Result<()> {
 }
 
 pub const EXTENSIONS: &[&str] = &[
-    "pdf", "docx", "docm", "dotx", "dotm", "odt", "ott", "fodt", "pptx", "pptm", "potx", "ppsx",
-    "ppsm", "odp", "otp", "fodp", "xlsx", "xlsm", "xlsb", "xltx", "xltm", "xls", "ods", "ots",
-    "csv", "tsv", "epub", "srt", "vtt", "doc", "dot", "ppt", "pot", "pps", "rtf",
+    "pdf",
+    "docx",
+    "docm",
+    "dotx",
+    "dotm",
+    "odt",
+    "ott",
+    "fodt",
+    "pptx",
+    "pptm",
+    "potx",
+    "ppsx",
+    "ppsm",
+    "odp",
+    "otp",
+    "fodp",
+    "xlsx",
+    "xlsm",
+    "xlsb",
+    "xltx",
+    "xltm",
+    "xls",
+    "ods",
+    "ots",
+    "csv",
+    "tsv",
+    "epub",
+    "srt",
+    "vtt",
+    "doc",
+    "dot",
+    "ppt",
+    "pot",
+    "pps",
+    "rtf",
+    notebook::EXTENSION,
 ];
 
 /// Word's macro and template files keep the text where a .docx does.
@@ -203,6 +239,10 @@ pub fn is_document(path: &Path) -> bool {
     EXTENSIONS.contains(&ext(path).as_str())
 }
 
+pub fn is_notebook(path: &Path) -> bool {
+    ext(path) == notebook::EXTENSION
+}
+
 pub fn is_session(path: &Path) -> bool {
     ext(path) == session::EXTENSION
 }
@@ -215,16 +255,17 @@ pub fn unit(path: &Path) -> &'static str {
         "csv" | "tsv" => "row",
         e if SHEETS.contains(&e) => "row",
         "epub" => "chapter",
+        notebook::EXTENSION => "cell",
         "srt" | "vtt" => "line",
         _ => "paragraph",
     }
 }
 
 pub(crate) fn paged(path: &Path) -> bool {
-    matches!(unit(path), "page" | "slide" | "chapter")
+    matches!(unit(path), "page" | "slide" | "chapter" | "cell")
 }
 
-/// What a part of `path` is, for "120 of 640 pages": a page, slide, chapter or "part".
+/// What a part of `path` is, for "120 of 640 pages": a page, slide, chapter, cell or "part".
 pub fn part_unit(path: &Path) -> &'static str {
     if is_document(path) && paged(path) {
         unit(path)
@@ -287,6 +328,7 @@ pub fn chunks(path: &Path, bytes: &[u8]) -> Result<Vec<(usize, String)>> {
         )),
         "fodp" => Ok(numbered(xml_text(utf8(bytes)?, &Tags::ODF).split('\u{c}'))),
         "epub" => epub(bytes),
+        notebook::EXTENSION => notebook::chunks(bytes),
         session::EXTENSION => session::chunks(bytes),
         "doc" | "dot" => legacy_doc(bytes),
         "ppt" | "pot" | "pps" => legacy_ppt(bytes),
@@ -1151,12 +1193,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_part_is_a_page_slide_or_chapter_where_there_are_those() {
+    fn a_part_is_a_page_slide_chapter_or_cell_where_there_are_those() {
         for (name, unit) in [
             ("a.pdf", "page"),
             ("a.pptx", "slide"),
             ("a.odp", "slide"),
             ("a.epub", "chapter"),
+            ("a.ipynb", "cell"),
             ("a.docx", "part"),
             ("a.csv", "part"),
             ("a.srt", "part"),
@@ -1806,6 +1849,7 @@ Caf\'e9 \u233?s, \u-10179?\u-8704? and {\uc2\u8364 EU} done\par
     fn broken_files_are_errors_not_panics() {
         for name in [
             "a.pdf", "a.docx", "a.pptx", "a.odt", "a.xlsx", "a.ods", "a.doc", "a.ppt", "a.rtf",
+            "a.ipynb",
         ] {
             assert!(chunks(Path::new(name), b"%PDF-1.7 not really").is_err());
         }

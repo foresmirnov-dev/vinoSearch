@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
 use vino_ui::a11y;
-use vino_ui::eframe::egui::{self, Align, Layout, RichText};
+use vino_ui::eframe::egui::{self, Align, Layout, Margin, RichText};
 use vino_ui::icons::{self, Icon};
 use vino_ui::theme;
 use vino_ui::widgets::{self, Button, ChipKind, Column, Row, Slider, Tone};
@@ -17,6 +17,7 @@ use vinosearch_shared::config::{
 
 use vinosearch_shared::dbus::{hold, seal};
 use vinosearch_shared::models;
+use vinosearch_shared::programs::{self, Program};
 
 use crate::control::{Link, NOT_INSTALLED, Request, Status};
 use crate::{doctor, integration, portal};
@@ -49,6 +50,19 @@ impl Page {
         Page::Appearance,
         Page::About,
     ];
+
+    const MAIN: [Page; 8] = [
+        Page::Index,
+        Page::Folders,
+        Page::FileTypes,
+        Page::Search,
+        Page::Security,
+        Page::Model,
+        Page::Hardware,
+        Page::Integration,
+    ];
+
+    const FOOT: [Page; 2] = [Page::Appearance, Page::About];
 
     /// The page titled `name`, a dash standing in for a space.
     fn parse(name: &str) -> Option<Page> {
@@ -260,6 +274,7 @@ struct SettingsWindow {
     largest_for: Option<i64>,
     adding: Option<estimate::Pending>,
     estimator: estimate::Estimator,
+    has_wl_copy: fn() -> bool,
     focused: bool,
     kde_header: Option<theme::KdeHeader>,
     app_title_bar: bool,
@@ -319,6 +334,7 @@ impl SettingsWindow {
             largest_for: None,
             adding: None,
             estimator: estimate::run,
+            has_wl_copy,
             focused: true,
             kde_header: theme::kde_header(),
             app_title_bar: false,
@@ -597,34 +613,70 @@ impl SettingsWindow {
                 if self.app_title_bar {
                     drag_by_brand(ui, brand);
                 }
-                ui.add_space(14.0);
-                a11y::tab_list(ui, "Pages");
-                for page in Page::ALL {
-                    if widgets::nav_item(
-                        ui,
-                        page.icon(),
-                        page.title(),
-                        page.title(),
-                        self.page == page,
-                        match page {
-                            Page::About => self.updater.available(),
-                            _ => None,
-                        },
-                    )
-                    .clicked()
-                    {
-                        self.page = page;
-                    }
-                }
-                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                    ui.add_space(2.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(4.0);
-                        service_chip(ui, status);
-                    });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(4.0);
+                    service_chip(ui, status);
                 });
+                ui.add_space(10.0);
+                let foot_id = ui.scope_id().with("sidebar-foot-h");
+                let foot_h = ui.data(|d| d.get_temp::<f32>(foot_id)).unwrap_or(84.0);
+                let nav_max = (ui.available_height() - foot_h).max(0.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("sidebar-nav")
+                    .max_height(nav_max)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        a11y::tab_list(ui, "Pages");
+                        for page in Page::MAIN {
+                            self.nav_item(ui, page);
+                        }
+                    });
+                let foot = egui::Panel::bottom("sidebar-foot")
+                    .show_separator_line(false)
+                    .frame(egui::Frame::NONE.inner_margin(Margin {
+                        top: 8,
+                        ..Margin::ZERO
+                    }))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        let (rule, _) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), 1.0),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter().rect_filled(rule, 0.0, p.rule);
+                        ui.add_space(6.0);
+                        a11y::tab_list(ui, "App");
+                        for page in Page::FOOT {
+                            self.nav_item(ui, page);
+                        }
+                    });
+                let measured = foot.response.rect.height() + ui.spacing().item_spacing.y;
+                if (measured - foot_h).abs() > 0.5 {
+                    ui.data_mut(|d| d.insert_temp(foot_id, measured));
+                    ui.ctx().request_repaint();
+                }
                 widgets::panel_rule(ui, widgets::Edge::Left);
             });
+    }
+
+    fn nav_item(&mut self, ui: &mut egui::Ui, page: Page) {
+        if widgets::nav_item(
+            ui,
+            page.icon(),
+            page.title(),
+            page.title(),
+            self.page == page,
+            match page {
+                Page::About => self.updater.available(),
+                _ => None,
+            },
+        )
+        .clicked()
+        {
+            self.page = page;
+        }
     }
 
     fn header(
@@ -915,6 +967,18 @@ fn page_margin(window: f32, wide: bool, bar: bool) -> egui::Margin {
             (false, false) => 12,
         },
         bottom: 0,
+    }
+}
+
+/// The Flatpak runs the host's.
+fn has_wl_copy() -> bool {
+    vinosearch_shared::sandbox::flatpak_id().is_some() || programs::on_path("wl-copy").is_some()
+}
+
+/// Nothing where the command isn't known.
+fn copy_install_command(ui: &mut egui::Ui, missing: &[&Program]) {
+    if let Some(command) = programs::install_command(missing) {
+        widgets::copy_button(ui, &command, "Copy install command").on_hover_text(&command);
     }
 }
 

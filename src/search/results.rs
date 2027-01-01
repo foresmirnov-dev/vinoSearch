@@ -11,14 +11,14 @@ use vinosearch_shared::dbus::results;
 /// One file as `Control1.Search` returns it. The fields' order is the
 /// D-Bus struct the window reads (pinned by
 /// `tests::found_goes_over_d_bus_as_the_struct_ssdssux`).
-#[derive(Debug, Clone, PartialEq, serde::Serialize, zbus::zvariant::Type)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, zbus::zvariant::Type)]
 pub struct Found {
     pub path: String,
     /// One of `results::*`.
     pub kind: String,
     pub score: f64,
     pub snippet: String,
-    /// "line", "page", "slide", "second" (media, counted from 0), ... or empty.
+    /// "line", "page", "slide", "cell", "second" (media, counted from 0), ... or empty.
     pub unit: String,
     /// The match's number in `unit`; 0 for none.
     pub at: u32,

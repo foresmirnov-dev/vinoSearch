@@ -36,6 +36,25 @@ impl Source for Fake {
         Ok(self.results.clone())
     }
 
+    /// One, for "archive" alone.
+    fn names(&mut self, query: &str) -> Vec<Found> {
+        let zip = found("/srv/old/archive.zip", Kind::Name, "", "", 0, 3);
+        (query == "archive").then_some(zip).into_iter().collect()
+    }
+
+    /// Everything but the file itself; "budget.pdf" can't be compared.
+    fn similar(&mut self, path: &str) -> Result<Vec<Found>, String> {
+        self.asked
+            .lock()
+            .unwrap()
+            .push(Ask::Similar(0, path.to_owned()));
+        if path.ends_with("budget.pdf") {
+            return Err("nothing in the index to compare".into());
+        }
+        let others = self.results.iter().filter(|f| f.path != path);
+        Ok(others.cloned().collect())
+    }
+
     /// Reads "pdfs" and "over 5 mb" as the runner does.
     fn filters(&mut self, query: &str) -> Vec<TypedFilter> {
         let filter = |words: &str, without: &str| TypedFilter {
@@ -51,6 +70,12 @@ impl Source for Fake {
             "over 5 mb" => vec![filter("over 5 mb", "")],
             _ => Vec::new(),
         }
+    }
+
+    fn only_kind(&mut self, query: &str) -> String {
+        let of_videos = query.starts_with("videos");
+        let kind = if of_videos { "media" } else { "" };
+        kind.to_owned()
     }
 
     fn past(&mut self) -> Vec<Past> {
@@ -110,8 +135,8 @@ impl Source for Fake {
         Ok(())
     }
 
-    fn copy(&mut self, path: &str) -> Result<(), String> {
-        self.asked.lock().unwrap().push(Ask::Copy(path.to_owned()));
+    fn copy(&mut self, paths: &[String]) -> Result<(), String> {
+        self.asked.lock().unwrap().push(Ask::Copy(paths.to_vec()));
         Ok(())
     }
 }
@@ -256,6 +281,11 @@ fn options<'h>(h: &'h Harness<'_, SearchWindow>, list: &str) -> Vec<Node<'h>> {
             false
         })
         .collect()
+}
+
+fn selected(h: &Harness<'_, SearchWindow>) -> Vec<String> {
+    let chosen = h.state().chosen();
+    chosen.iter().map(|f| f.name().to_owned()).collect()
 }
 
 fn show_the_action_bar(h: &mut Harness<'_, SearchWindow>) {
@@ -573,7 +603,7 @@ fn a_selected_result_opens_at_its_match_its_folder_or_copies() {
     answered(&mut h);
     options(&h, "Text and documents")[1].click();
     settle(&mut h);
-    assert_eq!(h.state().selected.as_deref(), Some("/srv/notes/budget.pdf"));
+    assert_eq!(selected(&h), ["budget.pdf"]);
     let selected = &options(&h, "Text and documents")[1];
     assert_eq!(selected.accesskit_node().is_selected(), Some(true));
 
@@ -593,7 +623,11 @@ fn a_selected_result_opens_at_its_match_its_folder_or_copies() {
     );
     h.get_by_role_and_label(Role::Button, "Copy file budget.pdf")
         .click();
-    asked(&asked_, &mut h, &Ask::Copy("/srv/notes/budget.pdf".into()));
+    asked(
+        &asked_,
+        &mut h,
+        &Ask::Copy(vec!["/srv/notes/budget.pdf".into()]),
+    );
     until(&mut h, "the copy notice", |w| {
         w.notice.as_ref().map(|(tone, msg)| (*tone, msg.as_str()))
             == Some((widgets::Tone::Info, "Copied budget.pdf"))
@@ -616,14 +650,13 @@ fn the_keyboard_reaches_the_results_and_opens_one() {
     settle(&mut h);
     let first = &options(&h, "Images")[0];
     assert!(first.is_focused());
-    let beach = dir.join("beach.png").display().to_string();
-    assert_eq!(h.state().selected.as_deref(), Some(beach.as_str()));
+    assert_eq!(selected(&h), ["beach.png"]);
     h.key_press(Key::ArrowRight);
     settle(&mut h);
     let dog = dir.join("dog.png").display().to_string();
     assert_eq!(
-        h.state().selected.as_deref(),
-        Some(dog.as_str()),
+        selected(&h),
+        ["dog.png"],
         "the arrows move about the grid, selecting as they go"
     );
     h.key_press(Key::Enter);
@@ -631,14 +664,18 @@ fn the_keyboard_reaches_the_results_and_opens_one() {
     h.key_press(Key::Tab);
     settle(&mut h);
     assert_eq!(
-        h.state().selected.as_deref(),
-        Some("/srv/notes/trip.md"),
+        selected(&h),
+        ["trip.md"],
         "Tab goes on to the list, selecting"
     );
     h.key_press(Key::Enter);
     asked(&asked_, &mut h, &Ask::Open("/srv/notes/trip.md".into(), 12));
     h.event(egui::Event::Copy);
-    asked(&asked_, &mut h, &Ask::Copy("/srv/notes/trip.md".into()));
+    asked(
+        &asked_,
+        &mut h,
+        &Ask::Copy(vec!["/srv/notes/trip.md".into()]),
+    );
     h.key_press_modifiers(Modifiers::COMMAND, Key::F);
     settle(&mut h);
     assert!(
@@ -647,6 +684,179 @@ fn the_keyboard_reaches_the_results_and_opens_one() {
         "Ctrl+F goes back to the query"
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn ctrl_click_adds_a_result_or_takes_it_out_and_shift_click_selects_up_to_one() {
+    let (w, _asked, dir) = window("camping", "several-clicks");
+    let mut h = harness(w, WIDE);
+    answered(&mut h);
+    options(&h, "Images")[1].click();
+    settle(&mut h);
+    options(&h, "Text and documents")[1].click_modifiers(Modifiers::COMMAND);
+    settle(&mut h);
+    assert_eq!(selected(&h), ["dog.png", "budget.pdf"]);
+    options(&h, "Images")[1].click_modifiers(Modifiers::COMMAND);
+    settle(&mut h);
+    assert_eq!(selected(&h), ["budget.pdf"]);
+
+    options(&h, "Images")[0].click_modifiers(Modifiers::SHIFT);
+    settle(&mut h);
+    assert_eq!(
+        selected(&h),
+        ["beach.png", "dog.png"],
+        "from the last one Ctrl+clicked"
+    );
+    options(&h, "Text and documents")[0].click();
+    settle(&mut h);
+    options(&h, "Images")[0].click_modifiers(Modifiers::SHIFT);
+    settle(&mut h);
+    assert_eq!(
+        selected(&h),
+        ["beach.png", "dog.png", "trip.md"],
+        "across the sections, in the order they are drawn"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn shift_and_an_arrow_select_from_a_clicked_result_and_enter_opens_them_all() {
+    let (w, asked_, dir) = window("camping", "several-keys");
+    let mut h = harness(w, WIDE);
+    answered(&mut h);
+    options(&h, "Text and documents")[0].click();
+    settle(&mut h);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowDown);
+    settle(&mut h);
+    assert_eq!(selected(&h), ["trip.md", "budget.pdf"]);
+    h.key_press(Key::Enter);
+    asked(&asked_, &mut h, &Ask::Open("/srv/notes/trip.md".into(), 12));
+    asked(
+        &asked_,
+        &mut h,
+        &Ask::Open("/srv/notes/budget.pdf".into(), 3),
+    );
+    assert_eq!(selected(&h), ["trip.md", "budget.pdf"]);
+    h.key_press(Key::ArrowUp);
+    settle(&mut h);
+    assert_eq!(selected(&h), ["trip.md"], "an arrow alone selects one");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn ctrl_a_selects_the_results_only_outside_the_search_field() {
+    let (w, asked_, dir) = window("camping", "select-all");
+    let mut h = harness(w, WIDE);
+    answered(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    settle(&mut h);
+    assert!(selected(&h).is_empty(), "the field has focus");
+    h.key_press(Key::ArrowDown);
+    settle(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    settle(&mut h);
+    assert_eq!(selected(&h).len(), 4);
+    h.event(egui::Event::Copy);
+    let paths = h.state().order.clone();
+    asked(&asked_, &mut h, &Ask::Copy(paths));
+    until(&mut h, "the copy notice", |w| {
+        w.notice
+            .as_ref()
+            .is_some_and(|(_, m)| m == "Copied 4 files")
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn tab_moves_through_several_selected_results_and_keeps_them() {
+    let (w, _asked, dir) = window("camping", "several-tab");
+    let mut h = harness(w, WIDE);
+    answered(&mut h);
+    options(&h, "Images")[0].click();
+    settle(&mut h);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowRight);
+    settle(&mut h);
+    h.key_press(Key::Tab);
+    settle(&mut h);
+    assert!(options(&h, "Text and documents")[0].is_focused());
+    assert_eq!(selected(&h), ["beach.png", "dog.png"]);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Space);
+    settle(&mut h);
+    assert_eq!(selected(&h), ["beach.png", "dog.png", "trip.md"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_selected_result_a_filter_hides_is_left_out() {
+    let (w, asked_, dir) = window("camping", "several-hidden");
+    let mut h = harness(w, WIDE);
+    answered(&mut h);
+    options(&h, "Images")[0].click();
+    settle(&mut h);
+    options(&h, "Text and documents")[1].click_modifiers(Modifiers::SHIFT);
+    settle(&mut h);
+    assert!(has_button(&h, "Open 4 files"));
+    h.state_mut().filters.images = false;
+    settle(&mut h);
+    press(&mut h, "Copy 2 files");
+    let notes = ["/srv/notes/trip.md", "/srv/notes/budget.pdf"];
+    asked(
+        &asked_,
+        &mut h,
+        &Ask::Copy(notes.map(str::to_owned).to_vec()),
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `n` notes, all selected.
+fn notes_selected(n: usize) -> (Harness<'static, SearchWindow>, Asked) {
+    let asked = Asked::default();
+    let note = |i| found(&format!("/srv/{i:02}.md"), Kind::Text, "", "", 0, 1);
+    let fake = Fake {
+        results: (0..n).map(note).collect(),
+        asked: Arc::clone(&asked),
+        past: Vec::new(),
+    };
+    let mut h = harness(SearchWindow::with("notes", fake), WIDE);
+    answered(&mut h);
+    h.key_press(Key::ArrowDown);
+    settle(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    settle(&mut h);
+    assert_eq!(selected(&h).len(), n);
+    (h, asked)
+}
+
+fn opened(asked: &Asked) -> usize {
+    let asked = asked.lock().unwrap();
+    asked.iter().filter(|a| matches!(a, Ask::Open(..))).count()
+}
+
+#[test]
+fn ten_files_open_without_asking() {
+    let (mut h, asked) = notes_selected(10);
+    h.key_press(Key::Enter);
+    until(&mut h, "opening", |_| opened(&asked) == 10);
+    assert!(!has_button(&h, "Open 10"));
+}
+
+#[test]
+fn eleven_files_open_once_confirmed() {
+    let (mut h, asked) = notes_selected(11);
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    assert!(has_button(&h, "Open 11"));
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    assert!(!has_button(&h, "Open 11"), "Escape closes the question");
+    assert_eq!(opened(&asked), 0);
+    assert_eq!(selected(&h).len(), 11);
+
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    h.key_press(Key::Enter);
+    until(&mut h, "opening", |_| opened(&asked) == 11);
+    assert!(!has_button(&h, "Open 11"));
 }
 
 #[test]
@@ -719,7 +929,7 @@ fn emptying_the_box_goes_back_to_the_examples() {
     }
     settle(&mut h);
     assert_eq!(h.state().query, "");
-    assert!(h.state().results.is_empty() && h.state().selected.is_none());
+    assert!(h.state().results.is_empty() && selected(&h).is_empty());
     h.get_by_role_and_label(Role::Button, "files from this month");
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -775,6 +985,170 @@ fn a_chip_is_off_while_something_else_is_typed() {
     h.state_mut().query = "tents over 5 mb and poles".to_owned();
     settle(&mut h);
     assert!(disabled(&h));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+const LIKE_TRIP: &str = "Remove filter: similar to trip.md";
+
+#[test]
+fn finding_similar_files_replaces_the_search_and_its_chip_goes_back() {
+    let (w, asked_, dir) = window("camping", "similar");
+    let mut h = harness(w, WIDE);
+    answered(&mut h);
+    show_the_action_bar(&mut h);
+    press(&mut h, "Find similar trip.md");
+    asked(
+        &asked_,
+        &mut h,
+        &Ask::Similar(0, "/srv/notes/trip.md".into()),
+    );
+    answered(&mut h);
+    assert_eq!(h.state().query, "");
+    assert_eq!(options(&h, "Text and documents").len(), 1);
+    assert!(!has_button(&h, "Save search"), "there is no query to save");
+
+    press(&mut h, LIKE_TRIP);
+    answered(&mut h);
+    assert_eq!(h.state().query, "camping");
+    assert_eq!(options(&h, "Text and documents").len(), 2);
+    assert!(!has_button(&h, LIKE_TRIP));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn typing_a_search_leaves_the_similar_files() {
+    let (mut w, asked_, dir) = window("", "similar-typed");
+    w.find_similar("/srv/notes/trip.md".into());
+    let mut h = harness(w, NARROW);
+    answered(&mut h);
+    assert!(has_button(&h, LIKE_TRIP));
+    h.get_by_role_and_label(Role::TextInput, "Search")
+        .type_text("tent");
+    asked(&asked_, &mut h, &Ask::Search(0, "tent".into()));
+    answered(&mut h);
+    assert!(!has_button(&h, LIKE_TRIP));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn similar_files_are_not_remembered_as_a_search() {
+    let (mut w, asked_, dir) = window("", "similar-remembered");
+    w.find_similar("/srv/notes/trip.md".into());
+    let mut h = harness(w, WIDE);
+    answered(&mut h);
+    show_the_action_bar(&mut h);
+    press(&mut h, "Open folder budget.pdf");
+    for _ in 0..100 {
+        settle(&mut h);
+    }
+    assert!(remembered(&asked_).is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_file_that_cannot_be_compared_says_why_and_retry_asks_again() {
+    let (mut w, asked_, dir) = window("", "similar-fails");
+    w.find_similar("/srv/notes/budget.pdf".into());
+    let mut h = harness(w, WIDE);
+    answered(&mut h);
+    h.get_by_label("Search failed: nothing in the index to compare");
+    assert!(
+        has_button(&h, "Remove filter: similar to budget.pdf"),
+        "the way back is still there"
+    );
+    asked_.lock().unwrap().clear();
+    press(&mut h, "Retry");
+    asked(
+        &asked_,
+        &mut h,
+        &Ask::Similar(0, "/srv/notes/budget.pdf".into()),
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn every_action_fits_whatever_the_width() {
+    for width in [380.0, 560.0, 620.0, 700.0, 780.0, 960.0] {
+        let (w, _asked, dir) = window("camping", "actions-fit");
+        let mut h = harness(w, [width, 720.0]);
+        answered(&mut h);
+        let call = found("/t/call.vwsession", Kind::Session, "", "second", 3700, 1);
+        h.state_mut().selection.only(&call.path);
+        h.state_mut().results.push(call);
+        settle(&mut h);
+        for name in [
+            "Play at 1:01:40",
+            "Open transcript",
+            "Open folder",
+            "Copy file",
+            "Find similar",
+        ] {
+            let name = format!("{name} call.vwsession");
+            let at = h.get_by_role_and_label(Role::Button, &name).rect();
+            assert!(
+                at.left() >= 0.0 && at.right() <= width,
+                "{name} at {width}: {at:?}"
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn audio_and_video_have_no_similar_files_to_find() {
+    let (w, _asked, dir) = window("camping", "similar-media");
+    let mut h = harness(w, WIDE);
+    answered(&mut h);
+    let clip = found("/srv/clip.mp4", Kind::Media, "", "second", 5, 1);
+    h.state_mut().selection.only(&clip.path);
+    h.state_mut().results.push(clip);
+    settle(&mut h);
+    assert!(has_button(&h, "Copy file clip.mp4"));
+    assert!(!has_button(&h, "Find similar clip.mp4"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_file_found_by_name_is_listed_last_and_opens() {
+    let (w, asked_, dir) = window("archive", "by-name");
+    let mut h = harness(w, WIDE);
+    answered(&mut h);
+    h.get_by_role_and_label(Role::Heading, "Other files (1)");
+    let listed = &options(&h, "Other files")[0];
+    assert_eq!(
+        listed.accesskit_node().label().as_deref(),
+        Some("archive.zip, in /srv/old")
+    );
+    listed.click();
+    settle(&mut h);
+    assert_eq!(h.state().order.last().unwrap(), "/srv/old/archive.zip");
+    assert!(!has_button(&h, "Find similar archive.zip"));
+    press(&mut h, "Open archive.zip");
+    asked(
+        &asked_,
+        &mut h,
+        &Ask::Open("/srv/old/archive.zip".into(), 0),
+    );
+    h.get_by_role_and_label(Role::CheckBox, "Other files (1)")
+        .click();
+    settle(&mut h);
+    assert!(options(&h, "Other files").is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn other_files_have_a_filter_only_while_names_are_on() {
+    let (w, _asked, dir) = window("camping", "name-filter");
+    let mut h = harness(w, WIDE);
+    answered(&mut h);
+    let filter = |h: &Harness<'_, SearchWindow>| {
+        h.query_by_role_and_label(Role::CheckBox, "Other files (0)")
+            .is_some()
+    };
+    assert!(!filter(&h));
+    h.state_mut().formats.names.enabled = Some(true);
+    settle(&mut h);
+    assert!(filter(&h));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -911,7 +1285,7 @@ fn a_search_is_saved_with_its_filters_and_unsaved() {
     settle(&mut h);
     press(&mut h, "Save search");
     until(&mut h, "the save", |w| w.is_saved());
-    let kept = past("camping", r#"{"images":false}"#, true);
+    let kept = past("camping", r#"{"images":false,"names":true}"#, true);
     assert_eq!(h.state().past, [kept]);
     h.state_mut().filters.images = true;
     settle(&mut h);
@@ -968,6 +1342,32 @@ fn a_search_that_found_nothing_is_not_remembered() {
         settle(&mut h);
     }
     assert!(remembered(&asked_).is_empty());
+}
+
+fn finding_nothing(query: &str) -> Harness<'static, SearchWindow> {
+    let fake = Fake {
+        results: Vec::new(),
+        asked: Asked::default(),
+        past: Vec::new(),
+    };
+    let mut h = harness(SearchWindow::with(query, fake), WIDE);
+    answered(&mut h);
+    h
+}
+
+#[test]
+fn a_search_for_a_kind_that_is_off_says_so_until_it_is_on() {
+    let mut h = finding_nothing("videos over 1 gb");
+    h.get_by_label_contains("Audio and video aren't indexed.");
+    h.state_mut().formats.media.enabled = Some(true);
+    settle(&mut h);
+    h.get_by_label("No results found for “videos over 1 gb”.");
+}
+
+#[test]
+fn a_search_for_any_kind_blames_none() {
+    let h = finding_nothing("tents");
+    h.get_by_label("No results found for “tents”.");
 }
 
 #[test]

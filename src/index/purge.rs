@@ -1,9 +1,10 @@
-use super::{FileTypes, Kind, compact, media, remove, tokens, wanted};
+use super::{FileTypes, Kind, compact, media, names, remove, tokens, wanted};
 use crate::config::Excludes;
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::BTreeSet;
 use std::path::Path;
+use vinosearch_shared::programs::{self, Program};
 
 /// Drop everything indexed under an excluded path. Returns files removed.
 pub fn purge(conn: &Connection, ex: &Excludes) -> Result<usize> {
@@ -18,7 +19,8 @@ pub fn purge(conn: &Connection, ex: &Excludes) -> Result<usize> {
 }
 
 /// Drop every indexed file `types` no longer takes (images, once turned
-/// off), and hold media to the longest it now allows (`media::fit`).
+/// off), every name once those are off, and hold media to the longest it now
+/// allows (`media::fit`).
 /// Returns files removed.
 pub fn purge_types(conn: &Connection, types: &FileTypes) -> Result<usize> {
     let paths: Vec<String> = conn
@@ -31,12 +33,13 @@ pub fn purge_types(conn: &Connection, types: &FileTypes) -> Result<usize> {
         n += tx.execute("DELETE FROM files WHERE path = ?1", [p])?;
     }
     tx.commit()?;
+    let names = if types.names { 0 } else { names::clear(conn)? };
     let left_out = if types.media {
         media::fit(conn, types.max_media_seconds)?.left_out
     } else {
         0
     };
-    if n + left_out > 0 {
+    if n + left_out + names > 0 {
         compact(conn)?;
     }
     Ok(n)
@@ -101,51 +104,183 @@ fn drop_kind(tx: &Connection, kind: Kind) -> Result<usize> {
     Ok(n)
 }
 
-/// `LIKE` patterns for files with a HEIF extension.
-fn heif_patterns() -> Vec<String> {
-    crate::ml::vision::HEIF_EXTENSIONS
-        .iter()
-        .map(|e| format!("%.{e}"))
-        .collect()
+/// A program some images need installed to be decoded.
+struct Decoder {
+    program: &'static Program,
+    extensions: &'static [&'static str],
+    installed: bool,
+    /// In `meta` once the images skipped without it were tried again.
+    retried: &'static str,
 }
 
-/// Images recorded without chunks for want of a HEIF decoder: by extension,
-/// leaving out copies of a file that did decode. What the Index page counts
-/// while heif-convert is missing.
-pub fn undecodable(conn: &Connection) -> Result<i64> {
-    let mut n = 0;
-    for pattern in heif_patterns() {
-        n += conn.query_row(
-            "SELECT count(*) FROM files f
-             WHERE lower(f.path) LIKE ?1
-               AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.file_id = f.id)
-               AND NOT EXISTS (SELECT 1 FROM files g JOIN chunks c ON c.file_id = g.id
-                               WHERE g.sha256 = f.sha256)",
-            [pattern],
-            |r| r.get::<_, i64>(0),
+fn decoders() -> [Decoder; 2] {
+    [
+        Decoder {
+            program: &programs::HEIF_CONVERT,
+            extensions: crate::ml::vision::HEIF_EXTENSIONS,
+            installed: crate::ml::vision::heif_convert().is_some(),
+            retried: "retried.heif",
+        },
+        Decoder {
+            program: &programs::RSVG_CONVERT,
+            extensions: &["svg"],
+            installed: crate::extract::svg::rsvg_convert().is_some(),
+            retried: "retried.svg",
+        },
+    ]
+}
+
+/// Files `f` with the extension of the pattern ?1 recorded without chunks,
+/// leaving out copies of a file that did decode and icons, which are never
+/// drawn (pinned by `tests::icons_are_not_waiting_for_a_decoder`).
+fn undecoded() -> String {
+    let icon = crate::extract::svg::ICON_SIDE;
+    format!(
+        "lower(f.path) LIKE ?1
+           AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.file_id = f.id)
+           AND NOT EXISTS (SELECT 1 FROM files g JOIN chunks c ON c.file_id = g.id
+                           WHERE g.sha256 = f.sha256)
+           AND NOT (lower(f.path) LIKE '%.svg' AND EXISTS (
+               SELECT 1 FROM photos p WHERE p.file_id = f.id
+                  AND max(p.width, p.height) <= {icon}))"
+    )
+}
+
+/// Files recorded without chunks, by the program that reads them. Those of an
+/// installed one are broken, or about to be tried again.
+#[derive(Clone, Debug, Default)]
+pub struct Unread {
+    images: Vec<(&'static Program, i64)>,
+    pdfs: i64,
+}
+
+impl Unread {
+    pub fn of(conn: &Connection) -> Result<Self> {
+        let images = decoders()
+            .iter()
+            .map(|d| Ok((d.program, count_undecoded(conn, d.extensions)?)))
+            .collect::<Result<_>>()?;
+        let pdfs = conn.query_row(
+            &format!("SELECT count(*) FROM files WHERE {PDF_WITHOUT_TEXT}"),
+            [],
+            |r| r.get(0),
         )?;
+        Ok(Unread { images, pdfs })
+    }
+
+    /// Images waiting for a program that isn't installed.
+    pub fn undecodable(&self, installed: impl Fn(&Program) -> bool) -> i64 {
+        let waiting = self.images.iter().filter(|(p, _)| !installed(p));
+        waiting.map(|(_, n)| n).sum()
+    }
+
+    /// The programs that aren't installed and have files waiting for them.
+    /// Without the `ocr` model poppler would change nothing.
+    pub fn missing(
+        &self,
+        ocr: bool,
+        installed: impl Fn(&Program) -> bool,
+    ) -> Vec<&'static Program> {
+        let scans = (&programs::PDFTOPPM, if ocr { self.pdfs } else { 0 });
+        self.images
+            .iter()
+            .copied()
+            .chain([scans])
+            .filter(|(p, n)| *n > 0 && !installed(p))
+            .map(|(p, _)| p)
+            .collect()
+    }
+}
+
+/// Whether the indexer can use `program` now.
+pub fn is_installed(program: &Program) -> bool {
+    if *program == programs::PDFTOPPM {
+        return crate::ml::ocr::poppler();
+    }
+    decoders()
+        .iter()
+        .any(|d| d.program == program && d.installed)
+}
+
+/// How many of the programs that files wait for are installed.
+pub fn readers_installed() -> usize {
+    [
+        &programs::HEIF_CONVERT,
+        &programs::RSVG_CONVERT,
+        &programs::PDFTOPPM,
+    ]
+    .into_iter()
+    .filter(|p| is_installed(p))
+    .count()
+}
+
+fn count_undecoded(conn: &Connection, extensions: &[&str]) -> Result<i64> {
+    let count = format!("SELECT count(*) FROM files f WHERE {}", undecoded());
+    let mut n = 0;
+    for extension in extensions {
+        n += conn.query_row(&count, [format!("%.{extension}")], |r| r.get::<_, i64>(0))?;
     }
     Ok(n)
 }
 
-/// Forget the images recorded as undecodable once a decoder is there, so the
-/// next check of each root indexes them. Returns files dropped.
+/// Forget the images recorded as undecodable once their decoder is there, so
+/// the next check of each root indexes them. Once for each time it is
+/// installed, as those it can't decode either would be tried at every start
+/// (pinned by `tests::undecoded_images_are_tried_again_once_per_install`).
+/// Returns files dropped.
 pub fn retry_undecodable(conn: &Connection) -> Result<usize> {
-    if crate::ml::vision::heif_convert().is_none() {
+    let mut n = 0;
+    for decoder in decoders() {
+        n += retry_once(conn, &decoder)?;
+    }
+    Ok(n)
+}
+
+fn retry_once(conn: &Connection, decoder: &Decoder) -> Result<usize> {
+    if !decoder.installed {
+        conn.execute("DELETE FROM meta WHERE key = ?1", [decoder.retried])?;
         return Ok(0);
     }
+    let tx = conn.unchecked_transaction()?;
+    let first_time = tx.execute(
+        "INSERT OR IGNORE INTO meta (key, value) VALUES (?1, '')",
+        [decoder.retried],
+    )? > 0;
+    let n = if first_time {
+        forget_undecoded(&tx, decoder.extensions)?
+    } else {
+        0
+    };
+    tx.commit()?;
+    Ok(n)
+}
+
+/// An image was skipped for want of a decoder. A service running since before
+/// it was installed skips images after another process has retried them, so
+/// they are to be retried again.
+pub fn skipped_without_decoder(conn: &Connection) -> Result<()> {
+    for decoder in decoders().iter().filter(|d| !d.installed) {
+        conn.execute("DELETE FROM meta WHERE key = ?1", [decoder.retried])?;
+    }
+    Ok(())
+}
+
+fn forget_undecoded(conn: &Connection, extensions: &[&str]) -> Result<usize> {
+    let forget = format!(
+        "DELETE FROM files WHERE id IN (SELECT f.id FROM files f WHERE {})",
+        undecoded()
+    );
     let mut n = 0;
-    for pattern in heif_patterns() {
-        n += conn.execute(
-            "DELETE FROM files WHERE lower(path) LIKE ?1
-               AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.file_id = files.id)
-               AND NOT EXISTS (SELECT 1 FROM files g JOIN chunks c ON c.file_id = g.id
-                               WHERE g.sha256 = files.sha256)",
-            [pattern],
-        )?;
+    for extension in extensions {
+        n += conn.execute(&forget, [format!("%.{extension}")])?;
     }
     Ok(n)
 }
+
+const PDF_WITHOUT_TEXT: &str = "lower(path) LIKE '%.pdf'
+   AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.file_id = files.id)
+   AND NOT EXISTS (SELECT 1 FROM files g JOIN chunks c ON c.file_id = g.id
+                   WHERE g.sha256 = files.sha256)";
 
 /// Forget the PDFs recorded with no text once OCR could read them as scans:
 /// with this OCR model, and poppler installed. Recorded in `meta`, so
@@ -168,13 +303,7 @@ pub fn retry_scans(conn: &Connection, ocr: bool) -> Result<usize> {
         return Ok(0);
     }
     let tx = conn.unchecked_transaction()?;
-    let n = tx.execute(
-        "DELETE FROM files WHERE lower(path) LIKE '%.pdf'
-           AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.file_id = files.id)
-           AND NOT EXISTS (SELECT 1 FROM files g JOIN chunks c ON c.file_id = g.id
-                           WHERE g.sha256 = files.sha256)",
-        [],
-    )?;
+    let n = tx.execute(&format!("DELETE FROM files WHERE {PDF_WITHOUT_TEXT}"), [])?;
     tx.execute(
         "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
         params![key, now],
@@ -507,8 +636,77 @@ mod tests {
         .unwrap();
         let _copy_of_decoded = file("/p/copy.heic", b"d");
         let _not_heif = file("/p/scan.pdf", b"e");
-        assert_eq!(undecodable(&conn).unwrap(), 3);
+        let unread = Unread::of(&conn).unwrap();
+        assert_eq!(unread.undecodable(|_| false), 3);
+        assert_eq!(unread.undecodable(|_| true), 0);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_program_is_missing_only_while_files_wait_for_it() {
+        let dir = super::super::test_support::Scratch::new("missing-programs");
+        let conn = dir.db();
+        let missing = |ocr, installed: fn(&Program) -> bool| -> Vec<&str> {
+            let unread = Unread::of(&conn).unwrap();
+            let missing = unread.missing(ocr, installed);
+            missing.iter().map(|p| p.name).collect()
+        };
+        assert!(missing(true, |_| false).is_empty());
+        for path in ["/plan.svg", "/scan.pdf"] {
+            conn.execute(
+                "INSERT INTO files (path, mtime, size, sha256) VALUES (?1, 0, 0, ?1)",
+                [path],
+            )
+            .unwrap();
+        }
+        assert_eq!(missing(true, |_| false), ["rsvg-convert", "pdftoppm"]);
+        assert_eq!(missing(false, |_| false), ["rsvg-convert"]);
+        assert_eq!(missing(true, |p| p.name == "rsvg-convert"), ["pdftoppm"]);
+        assert!(missing(true, |_| true).is_empty());
+    }
+
+    #[test]
+    fn icons_are_not_waiting_for_a_decoder() {
+        let dir = super::super::test_support::Scratch::new("undecoded-icons");
+        let conn = dir.db();
+        for (path, side) in [("/icon.svg", 64), ("/plan.SVG", 65)] {
+            conn.execute(
+                "INSERT INTO files (path, mtime, size, sha256) VALUES (?1, 0, 0, ?1)",
+                [path],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO photos (file_id, camera, width, height) VALUES (?1, '', ?2, 10)",
+                [conn.last_insert_rowid(), side],
+            )
+            .unwrap();
+        }
+        assert_eq!(count_undecoded(&conn, &["svg"]).unwrap(), 1);
+        assert_eq!(forget_undecoded(&conn, &["svg"]).unwrap(), 1);
+        assert!(is_indexed(&conn, "/icon.svg").unwrap());
+        assert!(!is_indexed(&conn, "/plan.SVG").unwrap());
+    }
+
+    #[test]
+    fn undecoded_images_are_tried_again_once_per_install() {
+        let dir = super::super::test_support::Scratch::new("undecoded-once");
+        let conn = dir.db();
+        let start = |installed| {
+            conn.execute(
+                "INSERT OR IGNORE INTO files (path, mtime, size, sha256) VALUES ('/broken.svg', 0, 0, x'01')",
+                [],
+            )
+            .unwrap();
+            let decoder = Decoder {
+                program: &programs::RSVG_CONVERT,
+                extensions: &["svg"],
+                installed,
+                retried: "retried.svg",
+            };
+            retry_once(&conn, &decoder).unwrap()
+        };
+        let tried_again = [false, true, true, false, true, true].map(start);
+        assert_eq!(tried_again, [0, 1, 0, 0, 1, 0]);
     }
 
     /// A byte-identical copy of `of` at `path`, holding no chunks of its own.

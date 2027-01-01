@@ -2,7 +2,8 @@ use vino_ui::eframe::egui;
 
 use crate::window::{
     Button, ChipKind, Column, DEFAULT_IMAGE_EXTENSIONS, DEFAULT_MEDIA_MAX_MINUTES, Icon, Request,
-    Row, SettingsWindow, Status, Tone, a11y, count, fetch_progress, icons, theme, widgets,
+    Row, SettingsWindow, Status, Tone, a11y, copy_install_command, count, fetch_progress, icons,
+    programs, theme, widgets,
 };
 
 impl SettingsWindow {
@@ -19,7 +20,7 @@ impl SettingsWindow {
         }
         let s = status.and_then(|status| status.as_ref().ok());
         let [left, right] = widgets::columns(ui, |ui, column| match column {
-            Column::Left => self.text_and_documents(ui, s),
+            Column::Left => self.text_and_documents(ui, s) | self.other_files(ui),
             Column::Right => self.images(ui, s) | self.media(ui, s),
         });
         if left | right {
@@ -42,7 +43,7 @@ impl SettingsWindow {
                     }
                 });
             Row::new("Documents")
-                .help("PDF, Office, EPUB, subtitles, and CSV.")
+                .help("PDF, Office, EPUB, subtitles, CSV, and Jupyter notebooks.")
                 .show(ui, |ui, _| {
                     let mut on = self.config.formats.documents_enabled();
                     if widgets::switch(ui, &mut on, "Index documents").changed() {
@@ -111,6 +112,23 @@ impl SettingsWindow {
         changed
     }
 
+    fn other_files(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        widgets::group_label(ui, "Other files");
+        widgets::group(ui, |ui| {
+            Row::new("Find by name")
+                .help("Files that aren't indexed, such as archives and the types turned off here.")
+                .show(ui, |ui, _| {
+                    let mut on = self.config.formats.names_enabled();
+                    if widgets::switch(ui, &mut on, "Find other files by name").changed() {
+                        self.config.formats.names.enabled = on.then_some(true);
+                        changed = true;
+                    }
+                });
+        });
+        changed
+    }
+
     fn images(&mut self, ui: &mut egui::Ui, s: Option<&Status>) -> bool {
         let p = theme::palette(ui.ctx());
         let mut changed = false;
@@ -153,7 +171,12 @@ impl SettingsWindow {
                     |ui, _| {
                         if s.fetching {
                             fetch_progress(ui, s);
-                        } else if ui.add(Button::primary("Download").small()).clicked() {
+                        } else if a11y::for_what(
+                            ui.add(Button::tonal("Download").small()),
+                            "vision model",
+                        )
+                        .clicked()
+                        {
                             self.link.send(Request::FetchModel);
                         }
                     },
@@ -243,9 +266,9 @@ impl SettingsWindow {
                 && !s.ffmpeg
             {
                 Row::new("Unavailable")
-                    .help("Requires ffmpeg (not installed).")
+                    .help(&programs::advice(&[&programs::FFMPEG]))
                     .tone(Tone::Error)
-                    .show(ui, |_, _| {});
+                    .show(ui, |ui, _| copy_install_command(ui, &[&programs::FFMPEG]));
             } else if media
                 && let Some(s) = s
                 && !s.media_model_present
@@ -268,7 +291,12 @@ impl SettingsWindow {
                     |ui, _| {
                         if s.fetching {
                             fetch_progress(ui, s);
-                        } else if ui.add(Button::primary("Download").small()).clicked() {
+                        } else if a11y::for_what(
+                            ui.add(Button::tonal("Download").small()),
+                            "audio model",
+                        )
+                        .clicked()
+                        {
                             self.link.send(Request::FetchModel);
                         }
                     },

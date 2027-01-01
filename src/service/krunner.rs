@@ -24,7 +24,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, mpsc};
-use vinosearch_shared::sandbox;
+use vinosearch_shared::{programs, sandbox};
 use zbus::interface;
 use zbus::message::Header;
 use zbus::{OwnedVariant, Variant};
@@ -258,6 +258,9 @@ fn session_place(h: &Hit) -> Option<String> {
 
 fn match_actions(h: &Hit, plays: bool) -> Vec<&'static str> {
     let mut out = vec![OPEN_FOLDER, SHOW_ALL];
+    if h.kind != Kind::Media {
+        out.insert(1, FIND_SIMILAR);
+    }
     if h.kind == Kind::Session {
         let other = match Part::of(h.line).0 {
             Part::Summary => Some(OPEN_TRANSCRIPT),
@@ -380,10 +383,10 @@ const FILE_URL_ESCAPED: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'_')
     .remove(b'~');
 
-/// Whether `id` is an indexed file. Ids come from callers on the session
+/// Whether `id` is a file a search can return. Ids come from callers on the session
 /// bus, so anything this runner could not have returned is refused.
 fn indexed(db: &Db, id: &str, doing: &str) -> bool {
-    match db.lock().and_then(|c| index::is_indexed(&c, id)) {
+    match db.lock().and_then(|c| findable(&c, id)) {
         Ok(true) => true,
         Ok(false) => {
             eprintln!("not {doing} {id}: not an indexed file");
@@ -394,6 +397,36 @@ fn indexed(db: &Db, id: &str, doing: &str) -> bool {
             false
         }
     }
+}
+
+/// Indexed, or found by its name.
+fn findable(conn: &rusqlite::Connection, path: &str) -> Result<bool> {
+    Ok(index::is_indexed(conn, path)? || index::names::has(conn, path)?)
+}
+
+/// The files `query` finds by name, for Control1.Names.
+fn found_by_name(
+    conn: &rusqlite::Connection,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<crate::search::results::Found>> {
+    let query = index::Query::parse_for(conn, query)?;
+    if !query.has_chars(MIN_QUERY_CHARS) {
+        return Ok(Vec::new());
+    }
+    let found = index::names::find(conn, &query, limit)?;
+    Ok(found
+        .into_iter()
+        .map(|n| crate::search::results::Found {
+            path: n.path,
+            kind: results::NAME.to_owned(),
+            score: 0.0,
+            snippet: String::new(),
+            unit: String::new(),
+            at: 0,
+            mtime: n.mtime,
+        })
+        .collect())
 }
 
 /// Opens on a thread of its own: finding the default app runs `xdg-mime`.
@@ -471,6 +504,20 @@ fn file_text(db: &Db, id: &str) -> Result<String> {
     }
 }
 
+/// The files most like the indexed one at `path`, for Control1.Similar. The
+/// vectors are read from the index: the worker only has them while the model
+/// is loaded, and this needs none.
+fn similar(db: &Db, path: &str, limit: usize) -> Result<Vec<crate::search::results::Found>> {
+    let db = db.lock()?;
+    let vectors = index::Vectors::load(&db)?;
+    let hits = index::similar(&db, &vectors, path, limit)?
+        .with_context(|| format!("{path} has nothing in the index to compare"))?;
+    Ok(hits
+        .into_iter()
+        .filter_map(crate::search::results::found)
+        .collect())
+}
+
 #[interface(name = "org.kde.krunner1")]
 impl Runner {
     #[zbus(name = "Actions")]
@@ -490,6 +537,11 @@ impl Runner {
                 OPEN_FOLDER.into(),
                 "Open containing folder".into(),
                 "document-open-folder".into(),
+            ),
+            (
+                FIND_SIMILAR.into(),
+                "Find similar".into(),
+                "edit-find".into(),
             ),
             (
                 SHOW_ALL.into(),
@@ -523,6 +575,12 @@ impl Runner {
         if action_id == SHOW_ALL {
             let query = self.query.lock().unwrap_or_else(|e| e.into_inner()).clone();
             launch_settings(&["--search", &query]);
+            return;
+        }
+        if action_id == FIND_SIMILAR {
+            if indexed(&self.db, &match_id, "finding files similar to") {
+                launch_settings(&["--similar", &match_id]);
+            }
             return;
         }
         record_open(&self.db, &self.config, &match_id);
@@ -656,6 +714,7 @@ impl Gnome {
 }
 
 const SHOW_ALL: &str = "show-all";
+const FIND_SIMILAR: &str = "find-similar";
 const OPEN_FOLDER: &str = "open-folder";
 const OPEN_SUMMARY: &str = "open-summary";
 const OPEN_TRANSCRIPT: &str = "open-transcript";
@@ -709,7 +768,7 @@ struct Counted {
     chunks: i64,
     by_kind: [(i64, i64); 6],
     unread_sessions: i64,
-    undecodable: i64,
+    unread: index::Unread,
     roots: Vec<PathBuf>,
     partial: Vec<(String, i64, i64)>,
     media_partial: i64,
@@ -733,11 +792,7 @@ impl Counted {
             chunks,
             by_kind: index::counts_by_kind(conn)?,
             unread_sessions: index::unread_sessions(conn)?,
-            // With a decoder installed they are retried at the next start.
-            undecodable: match crate::ml::vision::heif_convert() {
-                None => index::undecodable(conn)?,
-                Some(_) => 0,
-            },
+            unread: index::Unread::of(conn)?,
             roots: index::roots(conn)?,
             partial: index::partial(conn, key::PARTIAL_MAX)?,
             media_partial: index::media_partial(conn)?,
@@ -793,8 +848,8 @@ impl Control {
             .map_err(|e| failed(format!("{e:#}")))
     }
 
-    fn is_indexed(&self, path: &str) -> zbus::fdo::Result<()> {
-        match self.db.lock().and_then(|c| index::is_indexed(&c, path)) {
+    fn is_findable(&self, path: &str) -> zbus::fdo::Result<()> {
+        match self.db.lock().and_then(|c| findable(&c, path)) {
             Ok(true) => Ok(()),
             Ok(false) => Err(failed(format!("{path} is not an indexed file"))),
             Err(e) => Err(failed(format!("{e:#}"))),
@@ -994,8 +1049,16 @@ impl Control {
                     .clone(),
             )),
         );
-        let no_decoder = counted.undecodable;
+        let no_decoder = counted.unread.undecodable(index::is_installed);
         out.insert(key::NO_DECODER.into(), owned(Variant::from(no_decoder)));
+        let mut missing = counted
+            .unread
+            .missing(model::ocr_present(&ocr_dir), index::is_installed);
+        if wants.media && !crate::extract::media::ffmpeg() {
+            missing.push(&programs::FFMPEG);
+        }
+        let missing: Vec<&str> = missing.iter().map(|p| p.name).collect();
+        out.insert(key::MISSING_PROGRAMS.into(), owned(Variant::from(missing)));
         let cache = crate::cache_dir().map_err(failed)?;
         out.insert(
             key::CACHE_BYTES.into(),
@@ -1125,11 +1188,47 @@ impl Control {
         )
     }
 
+    /// The files `query` finds by name because their contents aren't indexed, best first, at most
+    /// `limit` (capped at results::MAX). Needs no model.
+    fn names(
+        &self,
+        query: String,
+        limit: u32,
+    ) -> zbus::fdo::Result<Vec<crate::search::results::Found>> {
+        let db = self.db.lock().map_err(failed)?;
+        found_by_name(&db, &query, limit.min(results::MAX) as usize).map_err(failed)
+    }
+
+    /// The files most like the indexed one at `path`, best first, at most `limit` (capped at
+    /// results::MAX), whatever they score. Needs no model.
+    async fn similar(
+        &self,
+        path: String,
+        limit: u32,
+    ) -> zbus::fdo::Result<Vec<crate::search::results::Found>> {
+        let db = self.db.clone();
+        let limit = limit.min(results::MAX) as usize;
+        let (tx, rx) = oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(similar(&db, &path, limit));
+        });
+        rx.await
+            .map_err(|_| failed("comparing the files stopped"))?
+            .map_err(|e| failed(format!("{e:#}")))
+    }
+
     /// The words of `query` that `Search` takes as filters, each with the query without it, for
     /// the search window to show and take out. Needs no model.
     fn filters(&self, query: String) -> zbus::fdo::Result<Vec<(String, String)>> {
         let db = self.db.lock().map_err(failed)?;
         index::Query::removable(&db, &query).map_err(failed)
+    }
+
+    /// The one kind of file `query` can find, as `Search` names them; empty for any.
+    fn only_kind(&self, query: String) -> zbus::fdo::Result<String> {
+        let db = self.db.lock().map_err(failed)?;
+        let query = index::Query::parse_for(&db, &query).map_err(failed)?;
+        Ok(query.only_kind().unwrap_or_default().to_owned())
     }
 
     /// The search window's past searches as (query, filters, saved): saved ones, then recent
@@ -1167,7 +1266,7 @@ impl Control {
     /// Open an indexed file at `line`, as KRunner's Run does.
     #[zbus(name = "Open")]
     fn open_file(&self, path: String, line: u32) -> zbus::fdo::Result<()> {
-        self.is_indexed(&path)?;
+        self.is_findable(&path)?;
         let at = index::openable_kind(Path::new(&path))
             .and_then(|kind| At::of(kind, Path::new(&path), i64::from(line)));
         open(&self.db, &self.config, &path, at, false);
@@ -1177,7 +1276,7 @@ impl Control {
     /// Play an indexed audio or video file from `second`, or the recording a session was
     /// transcribed from.
     fn play(&self, path: String, second: u32) -> zbus::fdo::Result<()> {
-        self.is_indexed(&path)?;
+        self.is_findable(&path)?;
         let file = if crate::extract::is_session(Path::new(&path)) {
             session_recording(&self.db, &path)
                 .ok_or_else(|| failed(format!("{path}: its recording is not indexed")))?
@@ -1199,7 +1298,7 @@ impl Control {
     }
 
     fn open_folder(&self, path: String) -> zbus::fdo::Result<()> {
-        self.is_indexed(&path)?;
+        self.is_findable(&path)?;
         open(&self.db, &self.config, &path, None, true);
         Ok(())
     }
@@ -1774,17 +1873,33 @@ mod tests {
             subtext.starts_with("Transcript at 01:12 · 2026-10-27 14:05, 43 min"),
             "{subtext}"
         );
-        assert_eq!(actions, [OPEN_SUMMARY, OPEN_FOLDER, SHOW_ALL]);
+        assert_eq!(actions, [OPEN_SUMMARY, OPEN_FOLDER, FIND_SIMILAR, SHOW_ALL]);
         assert_eq!(line, Some(6));
         let summary = crate::extract::session::SUMMARY_LINES as i64 + 1;
         let (_, subtext, actions, line) = session(summary);
         assert!(subtext.starts_with("Summary, AI-generated · "), "{subtext}");
-        assert_eq!(actions, [OPEN_TRANSCRIPT, OPEN_FOLDER, SHOW_ALL]);
+        assert_eq!(
+            actions,
+            [OPEN_TRANSCRIPT, OPEN_FOLDER, FIND_SIMILAR, SHOW_ALL]
+        );
         assert_eq!(line, None);
-        let m = to_match(hit(Kind::Text, 0.8, "/n.md"), FLOORS, None);
-        let actions = Vec::<String>::try_from(m.5.get("actions").cloned().unwrap()).unwrap();
-        assert_eq!(actions, [OPEN_FOLDER, SHOW_ALL]);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn every_match_but_audio_and_video_offers_similar_files() {
+        for (kind, path) in [
+            (Kind::Text, "/n.md"),
+            (Kind::Document, "/d.pdf"),
+            (Kind::Document, "/read-in-an-image.png"),
+            (Kind::Image, "/p.jpg"),
+            (Kind::Code, "/c.rs"),
+        ] {
+            let actions = match_actions(&hit(kind, 0.8, path), false);
+            assert_eq!(actions, [OPEN_FOLDER, FIND_SIMILAR, SHOW_ALL], "{path}");
+        }
+        let actions = match_actions(&hit(Kind::Media, 0.8, "/v.mp4"), false);
+        assert_eq!(actions, [OPEN_FOLDER, SHOW_ALL]);
     }
 
     #[test]
@@ -1993,6 +2108,18 @@ mod tests {
         let e = file_text(&db, "/etc/passwd").unwrap_err();
         assert!(e.to_string().ends_with("is not an indexed file"), "{e}");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn similar_is_for_files_in_the_index_only() {
+        let dir = index::test_support::Scratch::new("bus-similar");
+        drop(dir.db());
+        let db: Db = crate::index::encryption::Live::open(&dir.join("i.sqlite")).unwrap();
+        let e = similar(&db, "/etc/passwd.md", 5).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "/etc/passwd.md has nothing in the index to compare"
+        );
     }
 
     #[test]

@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use vino_ui::eframe::egui;
 use vinosearch_shared::dbus::{self, results, status};
+use vinosearch_shared::programs;
 use zbus::{OwnedVariant, Variant};
 
 use super::Filters;
@@ -27,6 +28,15 @@ pub enum Kind {
     Session,
     /// An audio or video file, by its sound or picture.
     Media,
+    /// A file whose contents aren't indexed, found by its name.
+    Name,
+}
+
+pub fn file_name(path: &str) -> &str {
+    Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(path)
 }
 
 /// One file a search found.
@@ -48,10 +58,7 @@ pub struct Found {
 
 impl Found {
     pub fn name(&self) -> &str {
-        Path::new(&self.path)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(&self.path)
+        file_name(&self.path)
     }
 
     pub fn folder(&self) -> &Path {
@@ -104,15 +111,25 @@ pub struct TypedFilter {
 pub struct Answer {
     pub files: Vec<Found>,
     pub filters: Vec<TypedFilter>,
+    /// The one kind of file the query can find, as a `results` value; empty
+    /// for any. Only asked when nothing was found.
+    pub only_kind: String,
 }
 
 pub trait Source: Send + 'static {
     /// The window is open: a search is likely.
     fn prepare(&mut self);
     fn search(&mut self, query: &str) -> Result<Vec<Found>, String>;
+    /// The files found only by name; none if they can't be had, as from an
+    /// older runner.
+    fn names(&mut self, query: &str) -> Vec<Found>;
+    /// The indexed files most like the one at `path`, best first.
+    fn similar(&mut self, path: &str) -> Result<Vec<Found>, String>;
     /// The filters typed in `query`; none if they can't be had, as from a
     /// runner older than this window.
     fn filters(&mut self, query: &str) -> Vec<TypedFilter>;
+    /// As `Answer::only_kind`; empty if it can't be had, as from an older runner.
+    fn only_kind(&mut self, query: &str) -> String;
     /// Past searches; none if they can't be had, as from an older runner.
     fn past(&mut self) -> Vec<Past>;
     /// `filters` is `Filters::to_text`. Nothing is said if it fails.
@@ -127,18 +144,20 @@ pub trait Source: Send + 'static {
     /// Play `path`, or the recording a session was made from, at `second`.
     fn play(&mut self, path: &str, second: u32) -> Result<(), String>;
     fn open_folder(&mut self, path: &str) -> Result<(), String>;
-    /// Put `path` on the clipboard as a file.
-    fn copy(&mut self, path: &str) -> Result<(), String>;
+    /// Put `paths` on the clipboard as files.
+    fn copy(&mut self, paths: &[String]) -> Result<(), String>;
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
     /// The query, and a number the answer comes back with.
     Search(u64, String),
+    /// The file to find others like, and a number as `Search` has.
+    Similar(u64, String),
     Open(String, u32),
     Play(String, u32),
     OpenFolder(String),
-    Copy(String),
+    Copy(Vec<String>),
     /// List the past searches again, as each of the next four does after.
     Past,
     Remember(String, String),
@@ -212,9 +231,9 @@ fn newest_search(
     out: &Mutex<Answers>,
     mut ask: Ask,
 ) -> Ask {
-    while let Ask::Search(..) = ask {
+    while let Ask::Search(..) | Ask::Similar(..) = ask {
         match rx.try_recv() {
-            Ok(next @ Ask::Search(..)) => ask = next,
+            Ok(next @ (Ask::Search(..) | Ask::Similar(..))) => ask = next,
             Ok(other) => {
                 run(source, out, ask);
                 ask = other;
@@ -226,20 +245,32 @@ fn newest_search(
 }
 
 fn run(source: &mut impl Source, out: &Mutex<Answers>, ask: Ask) {
-    let name = |path: &str| {
-        Path::new(path)
-            .file_name()
-            .map_or(path.to_owned(), |n| n.to_string_lossy().into_owned())
-    };
     let lists_past = matches!(
         ask,
         Ask::Past | Ask::Remember(..) | Ask::Save(..) | Ask::Unsave(_) | Ask::Forget(_)
     );
     let (result, done) = match ask {
         Ask::Search(n, query) => {
-            let answer = source.search(&query).map(|files| Answer {
+            let found = source.search(&query).map(|mut files| {
+                files.extend(source.names(&query));
+                files
+            });
+            let answer = found.map(|files| Answer {
+                only_kind: if files.is_empty() {
+                    source.only_kind(&query)
+                } else {
+                    String::new()
+                },
                 files,
                 filters: source.filters(&query),
+            });
+            out.lock().unwrap_or_else(|e| e.into_inner()).results = Some((n, answer));
+            return;
+        }
+        Ask::Similar(n, path) => {
+            let answer = source.similar(&path).map(|files| Answer {
+                files,
+                ..Answer::default()
             });
             out.lock().unwrap_or_else(|e| e.into_inner()).results = Some((n, answer));
             return;
@@ -247,9 +278,12 @@ fn run(source: &mut impl Source, out: &Mutex<Answers>, ask: Ask) {
         Ask::Open(path, at) => (source.open(&path, at), None),
         Ask::Play(path, second) => (source.play(&path, second), None),
         Ask::OpenFolder(path) => (source.open_folder(&path), None),
-        Ask::Copy(path) => {
-            let done = format!("Copied {}", name(&path));
-            (source.copy(&path), Some(done))
+        Ask::Copy(paths) => {
+            let done = match paths.as_slice() {
+                [path] => format!("Copied {}", file_name(path)),
+                _ => format!("Copied {} files", paths.len()),
+            };
+            (source.copy(&paths), Some(done))
         }
         Ask::Past => (Ok(()), None),
         Ask::Remember(query, filters) => {
@@ -278,6 +312,30 @@ pub struct Runner {
 }
 
 type Row = (String, String, f64, String, String, u32, i64);
+
+/// `Similar` ranks every file it can compare and drops none for a low score,
+/// so past the first few they have little in common.
+const MOST_SIMILAR: u32 = 30;
+
+fn found((path, kind, score, snippet, unit, at, mtime): Row) -> Found {
+    Found {
+        path,
+        kind: match kind.as_str() {
+            results::TEXT => Kind::Text,
+            results::DOCUMENT => Kind::Document,
+            results::CODE => Kind::Code,
+            results::SESSION => Kind::Session,
+            results::MEDIA => Kind::Media,
+            results::NAME => Kind::Name,
+            _ => Kind::Image,
+        },
+        score,
+        snippet,
+        unit,
+        at,
+        mtime,
+    }
+}
 
 impl Runner {
     /// Calls `method` on the runner, connecting first if there is no
@@ -334,25 +392,18 @@ impl Source for Runner {
     fn search(&mut self, query: &str) -> Result<Vec<Found>, String> {
         let rows: zbus::Result<Vec<Row>> = self.invoke("Search", &(query, results::MAX));
         let rows = rows.map_err(|e| self.explain(e))?;
-        Ok(rows
-            .into_iter()
-            .map(|(path, kind, score, snippet, unit, at, mtime)| Found {
-                path,
-                kind: match kind.as_str() {
-                    results::TEXT => Kind::Text,
-                    results::DOCUMENT => Kind::Document,
-                    results::CODE => Kind::Code,
-                    results::SESSION => Kind::Session,
-                    results::MEDIA => Kind::Media,
-                    _ => Kind::Image,
-                },
-                score,
-                snippet,
-                unit,
-                at,
-                mtime,
-            })
-            .collect())
+        Ok(rows.into_iter().map(found).collect())
+    }
+
+    fn names(&mut self, query: &str) -> Vec<Found> {
+        let rows: zbus::Result<Vec<Row>> = self.invoke("Names", &(query, results::MAX));
+        rows.unwrap_or_default().into_iter().map(found).collect()
+    }
+
+    fn similar(&mut self, path: &str) -> Result<Vec<Found>, String> {
+        let rows: zbus::Result<Vec<Row>> = self.invoke("Similar", &(path, MOST_SIMILAR));
+        let rows = rows.map_err(|e| self.explain(e))?;
+        Ok(rows.into_iter().map(found).collect())
     }
 
     fn filters(&mut self, query: &str) -> Vec<TypedFilter> {
@@ -364,6 +415,10 @@ impl Source for Runner {
                 query_without,
             })
             .collect()
+    }
+
+    fn only_kind(&mut self, query: &str) -> String {
+        self.invoke("OnlyKind", &(query,)).unwrap_or_default()
     }
 
     fn past(&mut self) -> Vec<Past> {
@@ -427,19 +482,19 @@ impl Source for Runner {
         done.map_err(|e| self.explain(e))
     }
 
-    /// As a `text/uri-list`, which file managers paste as the file. egui's
+    /// As a `text/uri-list`, which file managers paste as the files. egui's
     /// clipboard only takes text, so through wl-copy: the window is Wayland
     /// only. The Flatpak has no wl-copy of its own, so there the host's.
-    fn copy(&mut self, path: &str) -> Result<(), String> {
-        let uri = format!("{}\r\n", super::thumbs::file_uri(Path::new(path)));
+    fn copy(&mut self, paths: &[String]) -> Result<(), String> {
+        let uris = uri_list(paths);
         let sandboxed = vinosearch_shared::sandbox::flatpak_id().is_some();
-        let argv = copy_argv(sandboxed, &uri);
+        let argv = copy_argv(sandboxed, &uris);
         let status = std::process::Command::new(argv[0])
             .args(&argv[1..])
             .status()
             .map_err(|e| match e.kind() {
                 std::io::ErrorKind::NotFound => {
-                    "Copying files requires wl-copy (from the wl-clipboard package).".to_owned()
+                    programs::advice_with_command(&[&programs::WL_COPY])
                 }
                 _ => format!("wl-copy: {e}"),
             })?;
@@ -451,19 +506,30 @@ impl Source for Runner {
     }
 }
 
-/// The command that puts `uri` on the clipboard as a file.
-fn copy_argv(sandboxed: bool, uri: &str) -> Vec<&str> {
+fn uri_list(paths: &[String]) -> String {
+    let uri = |path| format!("{}\r\n", super::thumbs::file_uri(Path::new(path)));
+    paths.iter().map(uri).collect()
+}
+
+/// The command that puts `uris`, a `text/uri-list`, on the clipboard.
+fn copy_argv(sandboxed: bool, uris: &str) -> Vec<&str> {
     let host: &[&str] = if sandboxed {
         &["flatpak-spawn", "--host"]
     } else {
         &[]
     };
-    [host, &["wl-copy", "--type", "text/uri-list", uri]].concat()
+    [host, &["wl-copy", "--type", "text/uri-list", uris]].concat()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_copied_file_ends_its_own_line_of_the_list() {
+        let paths = ["/a/b c.txt".to_owned(), "/d.png".to_owned()];
+        assert_eq!(uri_list(&paths), "file:///a/b%20c.txt\r\nfile:///d.png\r\n");
+    }
 
     #[test]
     fn a_file_is_copied_by_wl_copy_the_hosts_from_the_flatpak() {

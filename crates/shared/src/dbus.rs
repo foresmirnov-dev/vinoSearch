@@ -114,7 +114,7 @@ pub mod status {
     /// The indexing job is the rest of a long document.
     pub const INDEXING_REST: &str = "indexing_rest";
     /// Documents indexed in part, next first, at most PARTIAL_MAX: `a(sstt)` of (path, unit, parts
-    /// in, parts in all); unit is "page", "slide", "chapter" or "part".
+    /// in, parts in all); unit is "page", "slide", "chapter", "cell" or "part".
     pub const PARTIAL: &str = "partial";
     pub const PARTIAL_MAX: usize = 100;
     /// Each root's last walk since the runner started, as asked by Reindex: `a(stts)` of (root,
@@ -142,8 +142,10 @@ pub mod status {
     /// Why files are being indexed again after a start (a model changed); empty otherwise and once
     /// done.
     pub const MODEL_CHANGED: &str = "model_changed";
-    /// Photos (HEIC, AVIF) skipped because no HEIF decoder is installed.
+    /// Images (HEIC, AVIF, SVG) skipped because heif-convert or rsvg-convert is not installed.
     pub const NO_DECODER: &str = "no_decoder";
+    /// Programs (`programs::Program::name`) missing for something that is turned on or was skipped.
+    pub const MISSING_PROGRAMS: &str = "missing_programs";
     /// The index on disk is encrypted.
     pub const ENCRYPTED: &str = "encrypted";
     /// What its key is sealed with, a `seal` value; empty while not encrypted.
@@ -205,6 +207,8 @@ pub mod results {
     pub const SESSION: &str = "session";
     /// An audio or video file, by its sound or picture.
     pub const MEDIA: &str = "media";
+    /// A file whose contents aren't indexed, by its name.
+    pub const NAME: &str = "name";
     pub const MAX: u32 = 100;
 }
 

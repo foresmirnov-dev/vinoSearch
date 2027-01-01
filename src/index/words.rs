@@ -95,7 +95,7 @@ fn quoted(query: &str) -> bool {
 }
 
 /// Fold Cyrillic `ё`/`Ё` to `е` to match the FTS5 index triggers.
-fn fold_yo(s: &str) -> String {
+pub(super) fn fold_yo(s: &str) -> String {
     s.replace(['ё', 'Ё'], "е")
 }
 

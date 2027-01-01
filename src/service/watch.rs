@@ -188,7 +188,7 @@ fn relevant(root: &Path, path: &Path, ex: &Excludes, types: &FileTypes) -> bool 
             .unwrap_or_default();
         return !index::skipped_dir(&name);
     }
-    !path.exists() || index::wanted(path, types)
+    !path.exists() || index::wanted(path, types) || types.keeps_name(path)
 }
 
 /// Paths an event says are gone: removed, or renamed away ([from, to] for a rename with both
@@ -262,6 +262,7 @@ struct Watch {
     last_check: Instant,
     clock: Clock,
     due: Option<&'static str>,
+    readers: usize,
 }
 
 impl Watch {
@@ -290,6 +291,7 @@ impl Watch {
             last_check: Instant::now(),
             clock: Clock::now(),
             due: None,
+            readers: index::readers_installed(),
         }
     }
 
@@ -314,6 +316,7 @@ impl Watch {
         {
             self.reload_config()?;
             self.resync_roots();
+            self.note_installed_readers();
             self.last_roots = Instant::now();
         }
         self.note_due_checks();
@@ -397,6 +400,28 @@ impl Watch {
     fn resync_roots(&mut self) {
         match self.db.lock() {
             Ok(conn) => self.st.sync_roots(&conn, &self.jobs),
+            Err(e) => eprintln!("watch: {e:#}"),
+        }
+    }
+
+    /// Files skipped for want of a program are read once it is installed, without a restart.
+    fn note_installed_readers(&mut self) {
+        let readers = index::readers_installed();
+        if readers <= self.readers {
+            return;
+        }
+        let ocr = crate::ml::model::ocr_dir().is_ok_and(|d| crate::ml::model::ocr_present(&d));
+        let retried = self.db.lock().and_then(|conn| {
+            Ok(index::retry_undecodable(&conn)? + index::retry_scans(&conn, ocr)?)
+        });
+        match retried {
+            Ok(n) => {
+                self.readers = readers;
+                if n > 0 {
+                    eprintln!("a missing program was installed: {n} files will be tried again");
+                    self.due.get_or_insert("a program was installed");
+                }
+            }
             Err(e) => eprintln!("watch: {e:#}"),
         }
     }
@@ -552,6 +577,17 @@ mod tests {
         let tree = Tree::new("unindexed");
         std::fs::write(tree.root.join("photo.xcf"), b"").unwrap();
         assert!(!tree.relevant("photo.xcf"));
+    }
+
+    #[test]
+    fn a_file_of_an_unindexed_type_is_relevant_while_names_are_kept() {
+        let tree = Tree::new("names");
+        std::fs::write(tree.root.join("photo.xcf"), b"").unwrap();
+        let mut formats = vinosearch_shared::config::Formats::default();
+        formats.names.enabled = Some(true);
+        let types = FileTypes::new(&formats).unwrap();
+        let photo = tree.root.join("photo.xcf");
+        assert!(relevant(&tree.root, &photo, &Excludes::default(), &types));
     }
 
     #[test]

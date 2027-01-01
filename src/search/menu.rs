@@ -3,7 +3,8 @@
 //! launcher asks for the query, the running runner answers it over D-Bus
 //! (the same `Match` KRunner calls, so warm queries take milliseconds rather
 //! than a model load), the launcher shows the files, and the pick opens at
-//! its line or page from here, in the session's environment.
+//! its line or page from here, in the session's environment. Files found only
+//! by name come last.
 
 use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
@@ -13,7 +14,7 @@ use std::process::{Command, Stdio};
 use zbus::OwnedVariant;
 
 use crate::search::open::At;
-use vinosearch_shared::dbus::{RUNNER_PATH, names};
+use vinosearch_shared::dbus::{CONTROL_INTERFACE, CONTROL_PATH, RUNNER_PATH, names};
 
 /// Launchers tried in order when none is given: each speaks dmenu (choices
 /// on stdin, the pick or the typed text on stdout) and runs on Wayland.
@@ -52,13 +53,7 @@ fn launcher(given: Option<&str>, on_path: impl Fn(&str) -> bool) -> Result<Vec<S
 }
 
 pub(crate) fn on_path(name: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|p| {
-        std::env::split_paths(&p).any(|d| {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::metadata(d.join(name))
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
-    })
+    vinosearch_shared::programs::on_path(name).is_some()
 }
 
 /// `cmd` run on the host through flatpak-spawn, which passes its stdin and
@@ -215,6 +210,40 @@ fn search(query: &str) -> Result<Vec<Match>> {
     }
 }
 
+/// Files found by name alone, listed after the matches.
+const NAMES: u32 = 10;
+
+/// None from a runner older than this menu.
+fn found_by_name(query: &str) -> Vec<crate::search::results::Found> {
+    let found = zbus::block_on(async {
+        let conn = zbus::Connection::session().await?;
+        conn.call_method(
+            Some(names().service.as_str()),
+            CONTROL_PATH,
+            Some(CONTROL_INTERFACE),
+            "Names",
+            &(query, NAMES),
+        )
+        .await?
+        .body()
+        .deserialize()
+    });
+    found.unwrap_or_default()
+}
+
+/// The file name then its folder, as a match without a snippet.
+fn name_row(path: String, home: Option<&str>) -> Row {
+    let file = Path::new(&path);
+    let part = |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
+    let folder = part(file.parent().map(Path::as_os_str));
+    let line = format!("{}   {}", part(file.file_name()), tilde(&folder, home));
+    Row {
+        path,
+        line,
+        at: None,
+    }
+}
+
 pub fn run(given: Option<&str>, editor: Option<&str>, player: Option<&str>) -> Result<()> {
     let sandboxed = vinosearch_shared::sandbox::flatpak_id().is_some();
     let cmd = if sandboxed {
@@ -236,7 +265,9 @@ pub fn run(given: Option<&str>, editor: Option<&str>, player: Option<&str>) -> R
         return Ok(());
     };
     let home = std::env::var("HOME").ok();
-    let rows = rows(search(&query)?, home.as_deref());
+    let mut rows = rows(search(&query)?, home.as_deref());
+    let by_name = found_by_name(&query).into_iter();
+    rows.extend(by_name.map(|f| name_row(f.path, home.as_deref())));
     if rows.is_empty() {
         ask(&cmd, &[format!("No results for \"{query}\"")])?;
         return Ok(());
@@ -312,6 +343,16 @@ mod tests {
         let lines: Vec<&str> = r.iter().map(|r| r.line.as_str()).collect();
         assert_eq!(lines, ["c.jpg   ~/b", "d.txt", "a.md   ~:3 some text"]);
         assert_eq!(r[0].path, "/home/u/b/c.jpg");
+    }
+
+    #[test]
+    fn a_file_found_by_name_is_its_name_and_folder() {
+        let row = name_row("/home/u/old/scene.blend".into(), Some("/home/u"));
+        assert_eq!(row.line, "scene.blend   ~/old");
+        assert_eq!(
+            (row.path.as_str(), row.at),
+            ("/home/u/old/scene.blend", None)
+        );
     }
 
     #[test]

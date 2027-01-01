@@ -123,13 +123,11 @@ const fn joined<const N: usize>(a: &[&'static str], b: &[&'static str]) -> [&'st
     out
 }
 
-/// HEIC, HEIF and AVIF need libheif's heif-convert installed; without
-/// it they are counted and skipped.
+/// HEIC, HEIF and AVIF need libheif's heif-convert installed, and SVG
+/// librsvg's rsvg-convert; without them they are counted and skipped.
 pub const DEFAULT_IMAGE_EXTENSIONS: &[&str] = &[
-    "jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "heic", "heif", "avif",
+    "jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "heic", "heif", "avif", "svg",
 ];
-pub const HEIF_CONVERT_PACKAGES: &str =
-    "libheif-tools on Fedora, libheif-examples on Debian and Ubuntu, libheif on Arch";
 
 pub fn index_share(percent: u8) -> Result<f64> {
     if !(1..=100).contains(&percent) {
@@ -244,6 +242,7 @@ pub struct Formats {
     pub code: CodeFormat,
     pub sessions: SessionFormat,
     pub media: MediaFormat,
+    pub names: NameFormat,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -266,7 +265,7 @@ pub struct ImageFormat {
 }
 
 /// PDF, Office, OpenDocument, spreadsheets, CSV, EPUB, subtitles, `.doc`,
-/// `.ppt` and RTF, searched with text so sharing its `min_score`.
+/// `.ppt`, RTF and Jupyter notebooks, searched with text so sharing its `min_score`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DocumentFormat {
@@ -297,6 +296,15 @@ pub struct SessionFormat {
     /// Index vinoWhisper sessions. Off by default: a transcript holds
     /// whatever was said or played, and the index keeps its text
     /// [default: false].
+    pub enabled: Option<bool>,
+}
+
+/// Every other file, by its name: formats that are off, or that aren't read.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NameFormat {
+    /// Find other files by name. Off by default: a format may be off to keep
+    /// its files out of the index, names included [default: false].
     pub enabled: Option<bool>,
 }
 
@@ -352,6 +360,32 @@ pub fn min_score(score: Option<f32>, default: f32) -> Result<f32> {
 }
 
 impl Formats {
+    /// Said when `kind`, a `dbus::results` value, is all a search could have
+    /// found and it is turned off. None for one that is on, or always is.
+    pub fn turned_off(&self, kind: &str) -> Option<&'static str> {
+        use crate::dbus::results;
+        let (on, said) = match kind {
+            results::DOCUMENT => (
+                self.documents_enabled(),
+                "Documents aren't indexed. Turn them on in the settings, under File types.",
+            ),
+            results::IMAGE => (
+                self.images_enabled(),
+                "Images aren't indexed. Turn them on in the settings, under File types.",
+            ),
+            results::CODE => (
+                self.code_enabled(),
+                "Source code isn't indexed. Turn it on in the settings, under File types.",
+            ),
+            results::MEDIA => (
+                self.media_enabled(),
+                "Audio and video aren't indexed. Turn them on in the settings, under File types.",
+            ),
+            _ => return None,
+        };
+        (!on).then_some(said)
+    }
+
     pub fn images_enabled(&self) -> bool {
         self.images.enabled.unwrap_or(false)
     }
@@ -370,6 +404,10 @@ impl Formats {
 
     pub fn media_enabled(&self) -> bool {
         self.media.enabled.unwrap_or(false)
+    }
+
+    pub fn names_enabled(&self) -> bool {
+        self.names.enabled.unwrap_or(false)
     }
 
     pub fn media_min_score(&self) -> Result<f32> {
@@ -603,6 +641,12 @@ impl Config {
             "media",
             "max_hours",
             f.media.max_hours.map(shortest_decimal),
+        )?;
+        set(
+            &mut doc,
+            "names",
+            "enabled",
+            f.names.enabled.map(toml_edit::value),
         )?;
         let e = &self.encryption;
         set_table(
@@ -1098,6 +1142,28 @@ mod tests {
     }
 
     #[test]
+    fn only_a_kind_that_is_off_is_said_to_be() {
+        use crate::dbus::results;
+        let off = Formats::default();
+        let on: Config = toml::from_str(
+            "[formats]\nimages.enabled = true\ndocuments.enabled = true\n\
+             code.enabled = true\nmedia.enabled = true\n",
+        )
+        .unwrap();
+        for kind in [
+            results::DOCUMENT,
+            results::IMAGE,
+            results::CODE,
+            results::MEDIA,
+        ] {
+            assert!(off.turned_off(kind).is_some(), "{kind}");
+            assert_eq!(on.formats.turned_off(kind), None, "{kind}");
+        }
+        assert_eq!(off.turned_off(results::TEXT), None);
+        assert_eq!(off.turned_off(""), None);
+    }
+
+    #[test]
     fn media_is_opt_in_and_duration_limit_defaults_to_off() {
         let d = Config::default().formats;
         assert!(!d.media_enabled());
@@ -1170,6 +1236,7 @@ mod tests {
         c.formats.sessions.enabled = Some(true);
         c.formats.media.enabled = Some(true);
         c.formats.media.max_minutes = Some(90.0);
+        c.formats.names.enabled = Some(true);
         c.save(&path).unwrap();
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("enabled = true # big download"), "{text}");
@@ -1190,6 +1257,7 @@ mod tests {
             text.contains("[formats.media]\nenabled = true\nmax_minutes = 90"),
             "{text}"
         );
+        assert!(text.contains("[formats.names]\nenabled = true"), "{text}");
         assert_eq!(Config::load(&path).unwrap(), c);
         c.formats = Formats::default();
         c.save(&path).unwrap();

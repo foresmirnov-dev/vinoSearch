@@ -101,8 +101,10 @@ pub fn open(path: &Path) -> Result<Connection> {
     add_column(&conn, "partial", "scan INTEGER NOT NULL DEFAULT 0")?;
     vectors_table(&conn)?;
     crate::index::ocr_cache::create(&conn)?;
+    crate::index::photos::create(&conn)?;
     crate::index::opened::create(&conn)?;
     crate::index::searches::create(&conn)?;
+    crate::index::names::create(&conn)?;
     crate::index::ocr_cache::prune(&conn)?;
     hand_over(&conn)?;
     words_table(&conn)?;
