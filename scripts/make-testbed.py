@@ -669,6 +669,36 @@ DOCX = {
         "तारीख़ लिखें, नहीं तो उन्हें फेंक दिया जाएगा।",
         "माइक्रोवेव में मछली गरम न करें।",
     ],
+    # Long unwrapped paragraphs (~910-930 chars) whose closing words sit past
+    # CHUNK_CHARS: without tail rebalancing those final words become a tiny
+    # contextless chunk that hijacks unrelated queries ("tyre pressure for the
+    # car", "who has a spare key to the house").
+    "docs/wheelbarrow-care.docx": [
+        "The heavy steel contractor wheelbarrow kept behind the garden shed hauls wet gravel, "
+        "compost, firewood rounds, and bags of Portland cement across uneven lawn paths all "
+        "summer long. Rinse dried mortar and damp clay out of the tray with a stiff nylon brush "
+        "right after each job so the enamel coating does not blister and rust along the bolt "
+        "heads. Tighten the carriage bolts under the hardwood handles twice a season and rub "
+        "boiled linseed oil into the ash grips each autumn before hanging the frame on the wall "
+        "hooks for winter storage. Grease the axle bearings every spring with waterproof marine "
+        "grease so the wheel spins freely under heavy loads without squeaking across the "
+        "flagstone walkway. Inspect the steel support legs for bent braces after unloading "
+        "boulders, and if the pneumatic front wheel looks soft or drags under a full load of "
+        "topsoil, use the floor pump in the garage. Check the tyre pressure.",
+    ],
+    "docs/storage-locker.docx": [
+        "Residents renting a basement storage locker in the east wing are assigned one numbered "
+        "wire cage next to the freight elevator for seasonal luggage, winter tires, skis, "
+        "camping gear, and labeled plastic bins. Corridors must stay completely clear for fire "
+        "inspections, and nothing may be stacked within half a meter of the ceiling sprinkler "
+        "heads. Flammable liquids, propane tanks, paint thinner, lawnmower fuel, and loose car "
+        "batteries are strictly prohibited anywhere in the basement bay under building insurance "
+        "rules. Motion-activated ceiling lights switch off after fifteen minutes and the "
+        "commercial dehumidifier drains into the floor trap, so keep the louvered door latched. "
+        "Every April the building superintendent inspects the cages and tags unlabeled items "
+        "left in the aisle for disposal after two weeks. Each cage uses a combination padlock "
+        "issued at move-in, and bolt cutters sit in the office. Ask Priya for a spare key.",
+    ],
 }
 
 PPTX = {

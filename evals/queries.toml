@@ -342,6 +342,16 @@ expect = ["docs/q1-report.pdf"]
 kind = "document"
 at = 3
 
+[[query]]
+query = "contractor wheelbarrow tyre pressure"
+expect = ["docs/wheelbarrow-care.docx"]
+kind = "document"
+
+[[query]]
+query = "who has a spare key for the storage locker"
+expect = ["docs/storage-locker.docx"]
+kind = "document"
+
 # --- image: needs --images (the 671 MB vision encoder), so not in CI
 
 [[query]]

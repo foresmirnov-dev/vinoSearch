@@ -338,38 +338,99 @@ pub(crate) fn skipped_dir(name: &str) -> bool {
         || SKIP_DIR_PREFIXES.iter().any(|p| name.starts_with(p))
 }
 
+/// Minimum characters for a trailing fragment before rebalancing or merging it
+/// back into the previous chunk, avoiding tiny ungrounded tail vectors
+/// (pinned by `tests::long_lines_never_leave_tiny_orphan_tail_chunk`,
+/// `tests::short_line_after_split_long_line_keeps_newline_separator`).
+const MIN_TAIL_CHARS: usize = 80;
+const MIN_MERGE_CHARS: usize = 40;
+
 /// Line-aligned chunks as big as `tokens::fits` allows: up to CHUNK_CHARS, and
 /// no more tokens than the model reads, so no text is left out of the
 /// embedding. A longer line is split between words, else on char boundaries.
 pub fn chunk(text: &str) -> Vec<(usize, String)> {
-    let mut out = Vec::new();
+    let mut out: Vec<(usize, String)> = Vec::new();
     let mut cur = String::new();
     let mut size = Size::default();
     let mut start = 1;
     let newline = Size::of("\n");
     for (i, line) in text.lines().enumerate() {
         if !cur.is_empty() && !(size + Size::of(line) + newline).fits() {
-            out.push((start, std::mem::take(&mut cur)));
+            flush_chunk(&mut out, start, std::mem::take(&mut cur));
             size = Size::default();
         }
         if cur.is_empty() {
             start = i + 1;
         }
         let mut rest = line;
+        let mut split_here = false;
         while !tokens::fits(rest) {
             let cut = long_line_cut(rest);
             out.push((i + 1, rest[..cut].to_string()));
             rest = &rest[cut..];
+            split_here = true;
+        }
+        if split_here && rest.trim().chars().count() < MIN_TAIL_CHARS && !rest.trim().is_empty() {
+            let (last_line, last_text) = out.pop().expect("split pushed at least one chunk");
+            let combined = format!("{last_text}{rest}");
+            let mid = balanced_cut(&combined);
+            out.push((last_line, combined[..mid].to_string()));
+            cur.push_str(&combined[mid..]);
+            cur.push('\n');
+            size = Size::of(&cur);
+            start = last_line;
+            continue;
         }
         cur.push_str(rest);
         cur.push('\n');
         size = size + Size::of(rest) + newline;
     }
     if !cur.trim().is_empty() {
-        out.push((start, cur));
+        flush_chunk(&mut out, start, cur);
     }
     out.retain(|(_, c)| !c.trim().is_empty());
     out
+}
+
+/// Push `chunk`, or merge a short fragment back into the previous chunk when
+/// the combined text still fits both the character and token budgets.
+fn flush_chunk(out: &mut Vec<(usize, String)>, start: usize, chunk: String) {
+    if chunk.trim().is_empty() {
+        return;
+    }
+    if chunk.trim().chars().count() < MIN_MERGE_CHARS
+        && let Some((prev_line, prev)) = out.last_mut()
+    {
+        let sep = if *prev_line != start && !prev.ends_with('\n') {
+            "\n"
+        } else {
+            ""
+        };
+        let merged = format!("{prev}{sep}{chunk}");
+        if Size::of(merged.trim_end()).fits() {
+            *prev = merged;
+            return;
+        }
+    }
+    out.push((start, chunk));
+}
+
+/// Split `s` roughly in half on a word boundary so neither half is a tiny tail.
+fn balanced_cut(s: &str) -> usize {
+    let mid = cut(s, s.len() / 2).len();
+    let left_space = s[..mid].rfind(' ');
+    let right_space = s[mid..].find(' ').map(|i| mid + i);
+    let chosen = match (left_space, right_space) {
+        (Some(l), Some(r)) if r - mid < mid - l => r + 1,
+        (Some(l), _) => l + 1,
+        (None, Some(r)) => r + 1,
+        (None, None) => mid,
+    };
+    if chosen > 0 && Size::of(&s[..chosen]).fits() && Size::of(&s[chosen..]).fits() {
+        chosen
+    } else {
+        long_line_cut(s)
+    }
 }
 
 /// Where to end a chunk of a line that doesn't fit one: after a space in the back
@@ -1860,6 +1921,35 @@ mod tests {
     #[test]
     fn blank_text_has_no_chunks() {
         assert!(chunk("\n\n  \n").is_empty());
+    }
+
+    #[test]
+    fn long_lines_never_leave_tiny_orphan_tail_chunk() {
+        let mut line = "правила безопасности при работе на высоте ".repeat(25);
+        line.push_str("законами.");
+        let chunks = chunk(&line);
+        assert!(chunks.len() >= 2, "expected multiple chunks");
+        let last = chunks.last().unwrap().1.trim();
+        assert!(
+            last.chars().count() >= MIN_TAIL_CHARS,
+            "trailing chunk too short ({} chars): {last:?}",
+            last.chars().count()
+        );
+        assert!(chunks.iter().all(|(_, c)| Size::of(c.trim_end()).fits()));
+    }
+
+    #[test]
+    fn short_line_after_split_long_line_keeps_newline_separator() {
+        let mut out = vec![(1, "word1".to_string())];
+        flush_chunk(&mut out, 2, "word2\n".to_string());
+        assert_eq!(out, vec![(1, "word1\nword2\n".to_string())]);
+        let mut overs = vec![(1, "a".repeat(CHUNK_CHARS - 20))];
+        flush_chunk(
+            &mut overs,
+            2,
+            "short-tail-that-exceeds-budget\n".to_string(),
+        );
+        assert_eq!(overs.len(), 2, "must not merge past CHUNK_CHARS");
     }
 
     #[test]
