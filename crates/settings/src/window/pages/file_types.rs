@@ -171,7 +171,12 @@ impl SettingsWindow {
                     |ui, _| {
                         if s.fetching {
                             fetch_progress(ui, s);
-                        } else if ui.add(Button::primary("Download").small()).clicked() {
+                        } else if a11y::for_what(
+                            ui.add(Button::tonal("Download").small()),
+                            "vision model",
+                        )
+                        .clicked()
+                        {
                             self.link.send(Request::FetchModel);
                         }
                     },
@@ -286,7 +291,12 @@ impl SettingsWindow {
                     |ui, _| {
                         if s.fetching {
                             fetch_progress(ui, s);
-                        } else if ui.add(Button::primary("Download").small()).clicked() {
+                        } else if a11y::for_what(
+                            ui.add(Button::tonal("Download").small()),
+                            "audio model",
+                        )
+                        .clicked()
+                        {
                             self.link.send(Request::FetchModel);
                         }
                     },

@@ -73,7 +73,22 @@ impl SettingsWindow {
                 row.custom(
                     ui,
                     |ui| {
+                        if confirming {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                        }
                         path_label(ui, Icon::Folder, &path, confirming);
+                        if confirming {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(
+                                        "Clears this folder from the index. Your files stay on disk.",
+                                    )
+                                    .size(12.5)
+                                    .color(p.error),
+                                )
+                                .wrap(),
+                            );
+                        }
                         None
                     },
                     |ui, _| {
