@@ -1020,7 +1020,14 @@ fn image_chunks<E: Embed>(
         Ok(d) => d,
         Err(e) => {
             eprintln!("skip {}: {e:#}", seen.path.display());
-            seen.record(conn, &content.hash)?;
+            let updated = conn.execute(
+                "UPDATE files SET mtime = ?1, size = ?2, reindex = 0
+                 WHERE path = ?3 AND sha256 = ?4 AND reindex != 0",
+                params![seen.mtime, seen.size, seen.key, content.hash.as_slice()],
+            )?;
+            if updated == 0 {
+                seen.record(conn, &content.hash)?;
+            }
             let no_decoder = e.downcast_ref::<crate::ml::vision::NoDecoder>().is_some();
             if no_decoder {
                 purge::skipped_without_decoder(conn)?;
